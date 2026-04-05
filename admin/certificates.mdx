@@ -1,0 +1,218 @@
+---
+title: "Certificate management"
+description: "Manage TLS certificates and keypairs in authentik — from the auto-generated self-signed certificate to imported certificates from Certbot, Vault, or cert-manager."
+---
+
+authentik stores certificates and private keys as **Certificate-Keypairs**. These are used across the system for:
+
+- Signing and verifying SAML requests and responses
+- Signing JSON Web Tokens (JWTs) for OAuth2 and OIDC providers
+- Connecting to remote Docker hosts via the Docker integration
+- Verifying LDAP server certificates
+- Encrypting outpost endpoints
+- Serving HTTPS directly from the authentik web server (port 9443)
+
+## Default certificate
+
+Every authentik installation automatically generates a self-signed certificate named **`authentik Self-signed Certificate`** on first startup. It is valid for one year and is used by default for all OAuth2/OIDC providers.
+
+For OAuth2 and OIDC, certificate expiry generally does not matter — service providers validate signatures using the [JWKS](https://goauthentik.io/docs/users-sources/sources/protocols/oauth) URL, not by checking the certificate directly. However, some integrations such as Slack SAML do check expiry, so verify your service provider's requirements.
+
+<Warning>
+  The default self-signed certificate expires after one year. If you use it for SAML providers, plan to rotate it before expiry. For SAML use cases, consider generating a certificate with a longer validity period.
+</Warning>
+
+## Certificate recommendations by use case
+
+<AccordionGroup>
+  <Accordion title="OAuth2 and OIDC providers">
+    The auto-generated self-signed certificate is suitable for most OAuth2 and OIDC use cases. Expiry is rarely checked. Use a longer-lived certificate to avoid having to reconfigure your service providers frequently.
+  </Accordion>
+  <Accordion title="SAML providers and sources">
+    The self-signed certificate works, but a 1-year validity period means you must rotate it regularly. Some providers like Slack explicitly check certificate expiry. Consider generating a certificate with a multi-year validity period, or import an externally managed certificate.
+  </Accordion>
+  <Accordion title="Proxy provider and brands">
+    Use a certificate generated outside of authentik that matches your FQDN, preferably issued by a publicly trusted CA. This is the certificate end users' browsers will see.
+  </Accordion>
+  <Accordion title="RADIUS EAP-TLS">
+    Use an externally generated certificate. A privately issued certificate is sufficient — it does not need to come from a public CA.
+  </Accordion>
+</AccordionGroup>
+
+## Viewing and managing certificates
+
+To view all certificate-keypairs, navigate to **System > Certificates** in the Admin interface. Each entry shows the certificate name, the associated private key status, and validity dates.
+
+### Downloading a SAML signing certificate
+
+When configuring a SAML service provider, you need to provide authentik's signing certificate so the SP can validate authentik's signatures.
+
+<Steps>
+  <Step title="Open the provider">
+    Navigate to **Applications > Providers** and click the name of the SAML provider.
+  </Step>
+  <Step title="Download the certificate">
+    Click the **Download** button under **Download signing certificate**. Provide this file to your service provider during SAML configuration.
+  </Step>
+</Steps>
+
+## Generating a self-signed certificate
+
+To create a new self-signed certificate (for example, with a longer validity period for SAML):
+
+<Steps>
+  <Step title="Open the certificate manager">
+    Navigate to **System > Certificates** in the Admin interface.
+  </Step>
+  <Step title="Create a new certificate">
+    Click **Generate** to open the certificate generation dialog.
+  </Step>
+  <Step title="Configure the certificate">
+    Enter a **Common Name** (typically your domain), set the **Validity days** to your desired lifespan, and optionally set the **Subject Alternative Names**.
+  </Step>
+  <Step title="Save">
+    Click **Generate**. The certificate appears in the list and is immediately available to assign to providers, brands, and outpost integrations.
+  </Step>
+</Steps>
+
+## Importing external certificates
+
+For certificates managed outside of authentik — such as those from Let's Encrypt, HashiCorp Vault, or an internal PKI — you have two options: automatic discovery or manual import.
+
+### Certificate discovery (automatic)
+
+authentik's worker container watches a designated directory and automatically imports any certificates it finds there. This is the preferred method for externally managed certificates.
+
+| Deployment | Certificate directory |
+|---|---|
+| Docker Compose | Mount your certificates to `/certs` inside the worker container (a `certs/` directory is pre-mapped). |
+| Kubernetes | Mount a Secret or ConfigMap under `/certs` in the worker pod spec. |
+
+When a new keypair is added or changed, authentik automatically triggers an outpost refresh. If a certificate with the same private key already exists in the database, authentik updates the existing entry rather than creating a duplicate.
+
+<Note>
+  You can manually trigger certificate discovery by restarting the `certificate_discovery` system task. Navigate to **Dashboards > System Tasks**, find the task, and click the run arrow.
+</Note>
+
+**Naming conventions authentik uses during discovery:**
+
+| File name / path | Imported as |
+|---|---|
+| `/certs/foo.pem` | Keypair named `foo` |
+| `/certs/foo.bar/fullchain.pem` + `privkey.pem` | Keypair named `foo.bar` (Certbot convention) |
+| `/certs/foo.baz/tls.crt` + `tls.key` | Keypair named `foo.baz` (Kubernetes TLS Secret convention) |
+| Paths containing `archive` | Ignored (Certbot archive directories) |
+| `tls-combined.pem`, `ca.crt`, `key.der` | Ignored (cert-manager output formats) |
+
+**Example directory structure:**
+
+```text
+certs/
+├── baz
+│   └── bar.baz
+│       ├── fullchain.pem
+│       └── privkey.pem
+├── foo.bar
+│   ├── fullchain.pem
+│   └── privkey.pem
+├── foo.baz
+│   ├── key.der     # ignored
+│   ├── tls.crt
+│   └── tls.key
+├── foo.key
+└── foo.pem
+```
+
+### Manual import (CLI)
+
+Since authentik 2022.9, you can import certificates with arbitrary paths directly using the `ak` CLI inside the worker container.
+
+**Import a certificate with its private key:**
+
+```shell
+ak import_certificate --certificate /certs/mycert.pem --private-key /certs/private.pem --name mycert
+```
+
+**Import a certificate for trust only (no private key):**
+
+```shell
+ak import_certificate --certificate /certs/othercert.pem --name othercert
+```
+
+These commands are safe to run as cron jobs — authentik only re-imports a certificate when it detects a change.
+
+## Let's Encrypt integration (Docker Compose)
+
+To use Let's Encrypt certificates with Certbot alongside authentik in Docker Compose, add a Certbot service to a `compose.override.yml` file in the same directory as your main Compose file:
+
+```yaml
+services:
+    certbot:
+        image: certbot/dns-route53:v4.0.0
+        volumes:
+            - ./certs/:/etc/letsencrypt
+        environment:
+            AWS_ACCESS_KEY_ID: your-key-id
+        command:
+            - certonly
+            - --non-interactive
+            - --agree-tos
+            - -m your@email.com
+            - -d authentik.example.com
+            - --dns-route53
+```
+
+Run `docker compose up -d` to generate the certificate. It should appear in authentik within minutes. If it does not, restart the worker container (this can happen due to file permission issues set by Certbot).
+
+<Note>
+  The Certbot container runs once and exits. Set up a separate cron job or timer to handle automatic certificate renewals.
+</Note>
+
+After the certificate appears in **System > Certificates**, you can assign it to a brand's **Web Certificate** field via **System > Brands**.
+
+## Assigning certificates
+
+Certificates can be assigned in several places:
+
+<AccordionGroup>
+  <Accordion title="SAML provider signing certificate">
+    In **Applications > Providers**, open a SAML provider and select a certificate under **Signing Certificate**. This certificate signs SAML assertions sent to the service provider.
+  </Accordion>
+  <Accordion title="Proxy provider / brand web certificate">
+    In **System > Brands**, edit a brand and select a certificate under **Web Certificate**. This controls the certificate served when authentik handles TLS directly on port 9443.
+  </Accordion>
+  <Accordion title="Docker service connection (TLS)">
+    In **System > Outpost Integrations**, edit a Docker connection and select certificates under **TLS Verification Certificate** (CA) and **TLS Authentication Certificate** (client cert).
+  </Accordion>
+  <Accordion title="Webhook CA verification">
+    In **Events > Notification Transports**, when configuring a webhook transport, select a **Webhook Certificate Authority** to validate the webhook server's certificate.
+  </Accordion>
+  <Accordion title="LDAP source CA">
+    When configuring an LDAP source, select a certificate in the **Certificate** field to verify the LDAP server's TLS certificate.
+  </Accordion>
+</AccordionGroup>
+
+## Certificate rotation for SAML
+
+Frequent certificate rotation can be disruptive for SAML integrations because the new certificate must be re-uploaded to every connected service provider.
+
+<Tip>
+  For SAML signing, prefer long-lived certificates (multiple years) over short-lived ones. The signing certificate's primary job is to prove authenticity of authentik's signatures — validity date checking is not universally enforced by SPs.
+</Tip>
+
+When you do need to rotate:
+
+<Steps>
+  <Step title="Generate or import the new certificate">
+    Create the new certificate in **System > Certificates** before making any changes to providers.
+  </Step>
+  <Step title="Update service providers">
+    Upload the new certificate to each connected service provider first, so they trust both the old and new certificate simultaneously during the transition.
+  </Step>
+  <Step title="Switch the provider">
+    In **Applications > Providers**, update each SAML provider's **Signing Certificate** to the new certificate.
+  </Step>
+  <Step title="Remove the old certificate from SPs">
+    Once you have verified logins work with the new certificate, remove the old certificate from each service provider's configuration.
+  </Step>
+</Steps>

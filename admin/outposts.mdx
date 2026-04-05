@@ -1,0 +1,353 @@
+---
+title: "Outposts"
+description: "Deploy and manage authentik outposts — standalone services that handle Proxy, LDAP, RADIUS, and RAC provider logic — on Docker or Kubernetes."
+---
+
+An outpost is a deployable authentik component — a separate service — that handles provider logic outside of authentik's core server. Outposts communicate with authentik over the API using an auto-generated service account and token.
+
+Outposts are required for the following provider types:
+
+<CardGroup cols={2}>
+  <Card title="Proxy provider" icon="shield">
+    Handles forward authentication and reverse proxy protection for web applications.
+  </Card>
+  <Card title="LDAP provider" icon="server">
+    Exposes an LDAP interface so legacy applications can authenticate against authentik.
+  </Card>
+  <Card title="RADIUS provider" icon="wifi">
+    Provides RADIUS authentication for network devices and VPNs.
+  </Card>
+  <Card title="RAC provider" icon="monitor">
+    Enables the Remote Access Controller for browser-based RDP, SSH, and VNC sessions.
+  </Card>
+</CardGroup>
+
+Outposts support firewalled and air-gapped deployments. All communication between the outpost and authentik happens over the authentik API — no direct connectivity from the outpost to your applications is required for SSO operations.
+
+Any change to the outpost's associated provider or application immediately triggers a configuration refresh to the outpost via WebSocket.
+
+## Embedded outpost
+
+Since authentik 2021.8.1, a **Proxy provider** outpost is embedded directly in the main `server` container. This outpost is ideal for simple deployments where you do not want a separate container.
+
+The embedded outpost:
+- Runs in the same container as authentik server
+- Authenticates via the server's secret key rather than a separate token
+- Is accessible on the same ports as authentik (9000 and 9443)
+- Is automatically configured when you first access the admin dashboard
+
+**Routing handled by the embedded outpost:**
+
+| Path prefix | Destination |
+|---|---|
+| `/static`, `/media`, `/help` | Packaged CSS/JS and user-uploaded media |
+| `/outpost.goauthentik.io` | Embedded outpost |
+| Hosts configured in assigned providers | Embedded outpost |
+| Everything else | authentik backend |
+
+<Note>
+  The embedded outpost does not support multi-tenancy. Disable it with `AUTHENTIK_OUTPOSTS__DISABLE_EMBEDDED_OUTPOST=true` if you are using authentik's multi-tenant feature.
+</Note>
+
+If the embedded outpost needs its URL updated (for example, if the auto-detected URL is wrong), click the edit button on the outpost in **Applications > Outposts** and set `authentik_host` to the full public URL including the scheme (`https://authentik.example.com`).
+
+## Creating an outpost
+
+<Steps>
+  <Step title="Open outpost management">
+    Log in as an administrator and navigate to **Applications > Outposts**. Click **Create**.
+  </Step>
+  <Step title="Configure the outpost">
+    Fill in the following fields:
+
+    | Field | Description |
+    |---|---|
+    | **Name** | A unique name for this outpost. |
+    | **Type** | Select `Proxy`, `LDAP`, `Radius`, or `RAC`. |
+    | **Integration** | Select `Docker` or `Kubernetes` to let authentik manage deployment, or leave blank to manage deployment manually. |
+    | **Applications** | Select one or more applications this outpost should serve. |
+  </Step>
+  <Step title="Save">
+    Click **Create**. authentik generates a service account and API token for the outpost. If an integration is selected, a background task starts to deploy the container or Deployment.
+  </Step>
+</Steps>
+
+You can monitor the deployment status under **Dashboards > System Tasks**.
+
+## Managed deployment with integrations
+
+authentik can automatically deploy, update, and manage the lifecycle of outpost containers using service connections to Docker or Kubernetes.
+
+### Docker integration
+
+The Docker integration manages outpost containers via the Docker HTTP API. It automatically updates outpost containers when authentik is upgraded.
+
+**Permissions authentik needs on the Docker socket:**
+
+- Images/Pull
+- Containers/Read, Create, Kill, Remove
+- System/Info
+
+<Warning>
+  Mounting the Docker socket gives authentik broad access to the Docker API. Consider using a [Docker socket proxy](https://docs.linuxserver.io/images/docker-socket-proxy/) to restrict the API calls authentik can make. Connections to a Docker socket proxy must use HTTP, not TCP (e.g., `http://docker-socket-proxy:2375`).
+</Warning>
+
+**Connecting to a remote Docker host over TLS:**
+
+<Steps>
+  <Step title="Configure Docker TLS">
+    Follow the Docker documentation to protect your daemon socket with TLS. You will end up with a CA cert, client cert, and client key.
+  </Step>
+  <Step title="Import certificates into authentik">
+    Create two certificate-keypairs in **System > Certificates**:
+    - `Docker CA` — upload `ca.pem` as the certificate only.
+    - `Docker Cert` — upload `cert.pem` as the certificate and `key.pem` as the private key.
+  </Step>
+  <Step title="Create the integration">
+    In **System > Outpost Integrations**, create a Docker integration and set **TLS Verification Certificate** to `Docker CA` and **TLS Authentication Certificate** to `Docker Cert`.
+  </Step>
+</Steps>
+
+**Connecting to a remote Docker host over SSH:**
+
+```shell
+# Generate an RSA keypair in PEM format
+ssh-keygen -t rsa -f authentik -N "" -m pem
+
+# Generate a self-signed certificate from the private key
+openssl req -x509 -sha256 -nodes -days 365 -out certificate.pem -key authentik
+```
+
+Add `authentik.pub` to `~/.ssh/authorized_keys` on the target host. Import the private key and certificate into a keypair in authentik. Then create a Docker integration with the URL set to `ssh://hostname` and the keypair selected as **TLS Authentication Certificate/SSH Keypair**.
+
+### Kubernetes integration
+
+The Kubernetes integration deploys outposts as Kubernetes Deployments and automatically manages the following objects:
+
+| Object | Created for |
+|---|---|
+| Deployment | All outpost types |
+| Service (protocol) | All outpost types |
+| Service (metrics) | All outpost types |
+| Secret (API token) | All outpost types |
+| Prometheus ServiceMonitor | When Prometheus Operator is present |
+| Ingress | Proxy outposts only |
+| HTTPRoute | Proxy outposts only (when Gateway API is installed and `kubernetes_httproute_parent_refs` is set) |
+| Traefik Middleware | Proxy outposts with forward auth enabled |
+
+For remote Kubernetes clusters, install the [authentik-remote-cluster Helm chart](https://artifacthub.io/packages/helm/goauthentik/authentik-remote-cluster) in the target cluster. The chart outputs a kubeconfig that you paste into the Kubernetes service connection in authentik.
+
+## Manual deployment
+
+If you select no integration when creating an outpost, you must deploy it manually. The outpost reads its configuration from environment variables.
+
+<Tabs>
+  <Tab title="Docker Compose — Proxy">
+    ```yaml
+    services:
+        authentik_proxy:
+            image: ghcr.io/goauthentik/proxy
+            ports:
+                - 9000:9000
+                - 9443:9443
+            environment:
+                AUTHENTIK_HOST: https://authentik.example.com
+                AUTHENTIK_INSECURE: "false"
+                AUTHENTIK_TOKEN: token-generated-by-authentik
+                # Optional: override the public URL for browser redirects
+                # AUTHENTIK_HOST_BROWSER: https://external-domain.tld
+    ```
+  </Tab>
+  <Tab title="Docker Compose — LDAP">
+    ```yaml
+    services:
+        authentik_ldap:
+            image: ghcr.io/goauthentik/ldap
+            ports:
+                - 389:3389
+                - 636:6636
+            environment:
+                AUTHENTIK_HOST: https://authentik.example.com
+                AUTHENTIK_INSECURE: "false"
+                AUTHENTIK_TOKEN: token-generated-by-authentik
+    ```
+  </Tab>
+  <Tab title="Docker Compose — RADIUS">
+    ```yaml
+    services:
+        radius_outpost:
+            image: ghcr.io/goauthentik/radius
+            ports:
+                - 1812:1812/udp
+            environment:
+                AUTHENTIK_HOST: https://authentik.example.com
+                AUTHENTIK_INSECURE: "false"
+                AUTHENTIK_TOKEN: token-generated-by-authentik
+    ```
+  </Tab>
+  <Tab title="Docker Compose — RAC">
+    ```yaml
+    services:
+        rac_outpost:
+            image: ghcr.io/goauthentik/rac
+            environment:
+                AUTHENTIK_HOST: https://authentik.example.com
+                AUTHENTIK_INSECURE: "false"
+                AUTHENTIK_TOKEN: token-generated-by-authentik
+    ```
+  </Tab>
+  <Tab title="Kubernetes">
+    Replace all values surrounded by `__` with your actual values.
+
+    ```yaml
+    apiVersion: v1
+    kind: Secret
+    metadata:
+        name: authentik-outpost-api
+        labels:
+            app.kubernetes.io/instance: __OUTPOST_NAME__
+            app.kubernetes.io/name: authentik-outpost
+    type: Opaque
+    stringData:
+        AUTHENTIK_HOST: "__AUTHENTIK_URL__"
+        AUTHENTIK_INSECURE: "true"
+        AUTHENTIK_TOKEN: "__AUTHENTIK_TOKEN__"
+    ---
+    apiVersion: v1
+    kind: Service
+    metadata:
+        name: authentik-outpost
+        labels:
+            app.kubernetes.io/instance: __OUTPOST_NAME__
+            app.kubernetes.io/name: authentik-outpost
+    spec:
+        type: ClusterIP
+        selector:
+            app.kubernetes.io/instance: __OUTPOST_NAME__
+            app.kubernetes.io/name: authentik-outpost
+        ports:
+            - name: http
+              port: 9000
+              protocol: TCP
+              targetPort: http
+            - name: https
+              port: 9443
+              protocol: TCP
+              targetPort: https
+    ---
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+        name: authentik-outpost
+        labels:
+            app.kubernetes.io/instance: __OUTPOST_NAME__
+            app.kubernetes.io/name: authentik-outpost
+    spec:
+        selector:
+            matchLabels:
+                app.kubernetes.io/instance: __OUTPOST_NAME__
+                app.kubernetes.io/name: authentik-outpost
+        template:
+            metadata:
+                labels:
+                    app.kubernetes.io/instance: __OUTPOST_NAME__
+                    app.kubernetes.io/name: authentik-outpost
+            spec:
+                containers:
+                    - name: proxy
+                      image: ghcr.io/goauthentik/proxy
+                      ports:
+                          - containerPort: 9000
+                            name: http
+                            protocol: TCP
+                          - containerPort: 9443
+                            name: https
+                            protocol: TCP
+                      envFrom:
+                          - secretRef:
+                                name: authentik-outpost-api
+    ```
+  </Tab>
+</Tabs>
+
+## Outpost configuration reference
+
+Outposts fetch their configuration from authentik. You can override any of these values in the outpost's **Advanced settings** field (YAML format).
+
+```yaml
+# Log level (trace, debug, info, warning, error). Non-embedded outposts only.
+log_level: debug
+
+# Interval at which the outpost refreshes its provider configuration from authentik.
+# Also invalidates LDAP caches on each refresh.
+# Format: hours=1;minutes=2;seconds=3
+refresh_interval: minutes=5
+
+# URL the outpost uses to connect to authentik.
+authentik_host: https://authentik.example.com/
+
+# Skip TLS verification for the authentik connection.
+authentik_host_insecure: false
+
+# Separate public URL for browser redirects (Proxy outposts only).
+authentik_host_browser:
+
+# Naming template for managed containers/deployments.
+object_naming_template: ak-outpost-%(name)s
+
+# Override the outpost container image.
+container_image:
+
+# --- Docker-specific ---
+
+# Docker network to attach the outpost container to.
+docker_network: null
+
+# Map ports from the container to the host.
+docker_map_ports: true
+
+# Additional labels to apply to the outpost container.
+docker_labels: null
+
+# --- Kubernetes-specific ---
+
+# Number of pod replicas.
+kubernetes_replicas: 1
+
+# Namespace for the outpost deployment.
+kubernetes_namespace: authentik
+
+# Additional annotations for the generated Ingress object.
+kubernetes_ingress_annotations: {}
+
+# TLS secret name for the Ingress. Leave empty to disable TLS.
+kubernetes_ingress_secret_name: authentik-outpost-tls
+
+# Ingress class name. Defaults to the cluster default.
+kubernetes_ingress_class_name: null
+
+# Service type. Set to LoadBalancer for LDAP outposts exposed externally.
+kubernetes_service_type: ClusterIP
+
+# Disable specific Kubernetes components.
+# Values: 'secret', 'deployment', 'service', 'prometheus servicemonitor', 'ingress', 'traefik middleware'
+kubernetes_disabled_components: []
+
+# Image pull secrets for private container registries.
+kubernetes_image_pull_secrets: []
+
+# RFC 6902 JSON patches applied to generated Kubernetes objects.
+kubernetes_json_patches: null
+```
+
+## Prometheus metrics
+
+Each outpost exposes Prometheus metrics at `:9300/metrics`. This port is not mapped via Docker by default, as the endpoint has no authentication. For the embedded outpost, both core authentik metrics and outpost metrics are available on the same endpoint.
+
+## Upgrading outposts
+
+When authentik is managed via an integration (Docker or Kubernetes), outpost containers are upgraded automatically when the authentik core is upgraded. For manually deployed outposts, update the container image tag to match the new authentik version.
+
+<Warning>
+  Always upgrade the outpost to the same version as authentik core. Running mismatched versions can cause authentication failures.
+</Warning>

@@ -1,0 +1,534 @@
+---
+title: Blueprints
+description: Template, automate, and distribute authentik configuration using YAML blueprint files. Learn the file format, custom YAML tags, available models, and how to apply or export blueprints.
+---
+
+Blueprints provide a way to template, automate, and distribute authentik configuration. They are YAML files that describe a desired state: which objects should exist, what their attributes should be, and how they relate to each other.
+
+authentik uses blueprints internally to create default flows, system property mappings, and other built-in objects. Custom blueprints can replace or extend these defaults — for example, adding an extra stage to the default authentication flow.
+
+## How blueprints work
+
+When authentik applies a blueprint, it processes all entries within a single **atomic database transaction**. If any entry fails validation, the entire blueprint is rolled back and no partial changes are committed.
+
+Blueprint instances (see [Applying blueprints](#applying-blueprints)) are re-applied every 60 minutes. authentik also watches the blueprint directory for file changes and triggers re-application automatically when a file is saved.
+
+## File format
+
+Blueprints are YAML files conforming to the v1 schema. Add the following comment at the top of any blueprint file to get schema validation and autocompletion in VS Code with the YAML extension:
+
+```yaml
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+```
+
+### Top-level structure
+
+```yaml
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+version: 1
+
+metadata:
+  name: my-blueprint                         # Required when metadata is set
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"   # Do not auto-instantiate
+    blueprints.goauthentik.io/description: "My custom blueprint"
+
+# Optional default context; instance context is merged over this
+context:
+  my_variable: default-value
+
+entries:
+  - model: authentik_flows.flow              # Required: app.model notation
+    id: my-flow                              # Optional: referenced by !KeyOf
+    state: present                           # Optional: present (default), created, must_created, absent
+    identifiers:                             # Required: used to look up or create the object
+      slug: my-flow-slug
+    attrs:                                   # Attributes to set on the object
+      name: My Flow
+      title: Welcome
+      designation: authentication
+      authentication: require_unauthenticated
+```
+
+### Entry fields
+
+<ParamField body="model" type="string" required>
+  The Django app and model name in `app.model` notation. For example, `authentik_flows.flow` or `authentik_stages_password.passwordstage`. The full list of available models is in the [blueprint JSON schema](https://goauthentik.io/blueprints/schema.json).
+</ParamField>
+
+<ParamField body="identifiers" type="object" required>
+  Key-value pairs used to look up an existing object. On creation, identifiers are merged with `attrs`. Multiple identifier fields create an **OR** query — the object matches if any identifier matches.
+</ParamField>
+
+<ParamField body="attrs" type="object">
+  Attributes to set on the object. On update (`state: present`), only fields listed here are modified; other fields are left unchanged. On creation, `identifiers` and `attrs` are merged.
+</ParamField>
+
+<ParamField body="state" type="string">
+  Controls what happens when the entry is processed:
+
+  - `present` (default) — create if missing, update specified attrs if present
+  - `created` — create if missing, never update afterward
+  - `must_created` — create only if missing; fail if object already exists
+  - `absent` — delete the object if it exists (uses Django `.delete()`, which may cascade)
+</ParamField>
+
+<ParamField body="id" type="string">
+  A local ID that can be referenced by other entries using `!KeyOf`. This ID is not stored in the database.
+</ParamField>
+
+<ParamField body="conditions" type="array">
+  A list of boolean-like values. The entry is skipped if any condition evaluates to `False`. Use `!Condition` for complex logic.
+</ParamField>
+
+<ParamField body="permissions" type="array">
+  Object-level permissions to set. Requires authentik 2024.8 or later.
+</ParamField>
+
+### Special labels
+
+| Label | Description |
+|-------|-------------|
+| `blueprints.goauthentik.io/system` | Marks a blueprint as a system blueprint; used by authentik's packaged blueprints. |
+| `blueprints.goauthentik.io/instantiate` | Set to `"false"` to prevent automatic instantiation. The blueprint will still appear in the UI for manual application. |
+| `blueprints.goauthentik.io/description` | Human-readable description shown in the Admin interface. |
+
+## Custom YAML tags
+
+Blueprints support a set of custom YAML tags that enable referencing, lookup, templating, and conditional logic.
+
+### `!KeyOf`
+
+Resolves to the primary key of a model instance defined by a local `id` in the same blueprint file:
+
+```yaml
+stage: !KeyOf my-password-stage
+```
+
+### `!Find`
+
+Looks up any model by field values and resolves to its primary key:
+
+```yaml
+# Find a flow by slug
+configure_flow: !Find [authentik_flows.flow, [slug, default-password-change]]
+
+# Find using a context variable
+configure_flow: !Find [authentik_flows.flow, [slug, !Context flow_slug]]
+```
+
+### `!Context`
+
+Reads a value from the blueprint's context (merged from default context and instance context):
+
+```yaml
+name: !Context instance_name
+
+# With a default value
+name: !Context [instance_name, default-name]
+```
+
+### `!Env`
+
+Reads a value from an environment variable:
+
+```yaml
+password: !Env MY_SECRET_PASSWORD
+
+# With a default value
+password: !Env [MY_SECRET_PASSWORD, fallback-value]
+```
+
+### `!Format`
+
+Formats a string using Python's `%` formatting:
+
+```yaml
+name: !Format [my-policy-%s, !Context instance_name]
+```
+
+### `!If`
+
+Conditionally includes a value:
+
+```yaml
+# Short form — value is True if condition is truthy, else None
+required: !If [!Context some_flag]
+
+# Long form — true branch, false branch
+required: !If [!Context some_flag, true, false]
+```
+
+### `!Condition`
+
+Evaluates boolean logic across multiple values:
+
+```yaml
+conditions:
+  - !Condition [AND, !Context feature_enabled, !Find [authentik_flows.flow, [slug, my-flow]]]
+```
+
+Valid modes: `AND`, `NAND`, `OR`, `NOR`, `XOR`, `XNOR`.
+
+### `!File`
+
+Returns the contents of a file on the authentik worker container:
+
+```yaml
+certificate: !File /run/secrets/my-cert.pem
+```
+
+## Built-in blueprints
+
+authentik ships blueprints in the `/blueprints` directory of the container. These are organized into three subdirectories:
+
+| Directory | Purpose |
+|-----------|---------|
+| `/blueprints/default` | Default flows, brands, event rules, and RBAC roles |
+| `/blueprints/example` | Example flows for common scenarios (enrollment, 2FA login, recovery, etc.) |
+| `/blueprints/system` | System-managed property mappings for OAuth2, SAML, LDAP, SCIM, and more |
+
+System blueprints run automatically on startup and are updated on each authentik upgrade. You should not modify them directly.
+
+To disable a built-in blueprint, mount an empty file over it in the container.
+
+## Blueprint storage
+
+Blueprints can be sourced from three locations:
+
+**Local file** — Mount a YAML file into `/blueprints` on the authentik worker container. Any `.yaml` file in `/blueprints` is discovered automatically.
+
+**OCI registry** — Store blueprints as OCI artifacts and reference them with an `oci://` URL:
+
+```
+oci://ghcr.io/my-org/my-blueprints:latest
+```
+
+Push a blueprint to an OCI registry using [ORAS](https://oras.land/):
+
+```bash
+oras push ghcr.io/my-org/my-blueprints:latest \
+  my-blueprint.yaml:application/vnd.goauthentik.blueprint.v1+yaml
+```
+
+**Internal (database)** — Paste the blueprint YAML directly into authentik's database via the UI or API. This enables management through tools like Terraform.
+
+## Applying blueprints
+
+### Apply a blueprint instance
+
+A blueprint instance is an instantiation of a blueprint file. authentik re-applies it every 60 minutes.
+
+<Steps>
+  <Step title="Navigate to blueprints">
+    In the Admin interface, go to **Customization > Blueprints**.
+  </Step>
+  <Step title="Create a new instance">
+    Click **Create** and fill in the fields:
+
+    - **Name**: a descriptive name for this instance
+    - **Enabled**: toggle on to activate
+    - **Blueprint**: choose **Local path**, **OCI registry**, or **Internal**
+    - **Context**: optional key-value pairs merged into the blueprint context
+  </Step>
+  <Step title="Save">
+    Click **Create**. authentik reads and applies the blueprint immediately and then every 60 minutes thereafter.
+  </Step>
+</Steps>
+
+### Apply a flow blueprint
+
+Flow blueprints can be applied one-time without creating a persistent instance:
+
+1. Go to **Flows and Stages > Flows** and click **Import**.
+2. Select the YAML file and click **Import**.
+
+Alternatively, go to **Customization > Blueprints**, select a blueprint, and click the **Apply** action icon.
+
+<Warning>
+  Flow imports can contain any object type (policies, users, groups, etc.), not just flows. Only import blueprints from trusted sources.
+</Warning>
+
+## Writing custom blueprints
+
+### Example: two-factor authentication flow
+
+This blueprint creates a login flow that requires password and MFA validation, with an expression policy that skips MFA for app passwords.
+
+```yaml
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+version: 1
+metadata:
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"
+  name: Example - Two-factor Login
+entries:
+  - identifiers:
+      slug: default-authentication-flow
+    model: authentik_flows.flow
+    id: flow
+    attrs:
+      name: Default Authentication Flow
+      title: Welcome to authentik!
+      designation: authentication
+      authentication: require_unauthenticated
+
+  - identifiers:
+      name: test-not-app-password
+    id: test-not-app-password
+    model: authentik_policies_expression.expressionpolicy
+    attrs:
+      expression: |
+        return context.get("auth_method") != "app_password"
+
+  - identifiers:
+      name: default-authentication-identification
+    id: default-authentication-identification
+    model: authentik_stages_identification.identificationstage
+    attrs:
+      user_fields:
+        - email
+        - username
+
+  - identifiers:
+      name: default-authentication-password
+    id: default-authentication-password
+    model: authentik_stages_password.passwordstage
+    attrs:
+      backends:
+        - authentik.core.auth.InbuiltBackend
+        - authentik.core.auth.TokenBackend
+        - authentik.sources.ldap.auth.LDAPBackend
+
+  - identifiers:
+      name: default-authentication-flow-mfa
+    id: default-authentication-flow-mfa
+    model: authentik_stages_authenticator_validate.authenticatorvalidatestage
+
+  - identifiers:
+      name: default-authentication-login
+    id: default-authentication-login
+    model: authentik_stages_user_login.userloginstage
+
+  # Bind stages to flow
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-authentication-identification
+      order: 10
+    model: authentik_flows.flowstagebinding
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-authentication-password
+      order: 20
+    model: authentik_flows.flowstagebinding
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-authentication-flow-mfa
+      order: 30
+    model: authentik_flows.flowstagebinding
+    id: flow-binding-mfa
+    attrs:
+      re_evaluate_policies: true
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-authentication-login
+      order: 100
+    model: authentik_flows.flowstagebinding
+
+  # Bind policy to MFA stage binding — skips MFA for app passwords
+  - identifiers:
+      policy: !KeyOf test-not-app-password
+      target: !KeyOf flow-binding-mfa
+      order: 0
+    model: authentik_policies.policybinding
+```
+
+### Example: two-stage enrollment flow
+
+This blueprint creates a self-enrollment flow that collects username/password in the first step and name/email in the second.
+
+```yaml
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+version: 1
+metadata:
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"
+  name: Example - Enrollment (2 Stage)
+entries:
+  - identifiers:
+      slug: default-enrollment-flow
+    model: authentik_flows.flow
+    id: flow
+    attrs:
+      name: Default Enrollment Flow
+      title: Welcome to authentik!
+      designation: enrollment
+      authentication: require_unauthenticated
+
+  - id: prompt-field-username
+    model: authentik_stages_prompt.prompt
+    identifiers:
+      name: default-enrollment-field-username
+    attrs:
+      field_key: username
+      label: Username
+      type: username
+      required: true
+      placeholder: Username
+      order: 0
+
+  - id: prompt-field-password
+    model: authentik_stages_prompt.prompt
+    identifiers:
+      name: default-enrollment-field-password
+    attrs:
+      field_key: password
+      label: Password
+      type: password
+      required: true
+      placeholder: Password
+      order: 1
+
+  - id: prompt-field-email
+    model: authentik_stages_prompt.prompt
+    identifiers:
+      name: default-enrollment-field-email
+    attrs:
+      field_key: email
+      label: Email
+      type: email
+      required: true
+      placeholder: Email
+      order: 0
+
+  - identifiers:
+      name: default-enrollment-prompt-first
+    id: default-enrollment-prompt-first
+    model: authentik_stages_prompt.promptstage
+    attrs:
+      fields:
+        - !KeyOf prompt-field-username
+        - !KeyOf prompt-field-password
+
+  - identifiers:
+      name: default-enrollment-prompt-second
+    id: default-enrollment-prompt-second
+    model: authentik_stages_prompt.promptstage
+    attrs:
+      fields:
+        - !KeyOf prompt-field-email
+
+  - identifiers:
+      name: default-enrollment-user-write
+    id: default-enrollment-user-write
+    model: authentik_stages_user_write.userwritestage
+    attrs:
+      user_creation_mode: always_create
+
+  - identifiers:
+      name: default-enrollment-user-login
+    id: default-enrollment-user-login
+    model: authentik_stages_user_login.userloginstage
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-enrollment-prompt-first
+      order: 10
+    model: authentik_flows.flowstagebinding
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-enrollment-prompt-second
+      order: 20
+    model: authentik_flows.flowstagebinding
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-enrollment-user-write
+      order: 30
+    model: authentik_flows.flowstagebinding
+
+  - identifiers:
+      target: !KeyOf flow
+      stage: !KeyOf default-enrollment-user-login
+      order: 100
+    model: authentik_flows.flowstagebinding
+```
+
+### Example: provisioning a user and token via blueprint
+
+Blueprints can set fields that the REST API restricts, such as a token's key and a user's password:
+
+```yaml
+version: 1
+metadata:
+  name: Provision service account
+entries:
+  - model: authentik_core.user
+    state: present
+    identifiers:
+      username: ci-service-account
+    attrs:
+      name: CI Service Account
+      password: !Env CI_SERVICE_ACCOUNT_PASSWORD
+
+  - model: authentik_core.token
+    state: present
+    identifiers:
+      identifier: ci-api-token
+    attrs:
+      key: !Env CI_API_TOKEN_KEY
+      user: !Find [authentik_core.user, [username, ci-service-account]]
+      intent: api
+```
+
+## Exporting blueprints
+
+You can export existing authentik configuration to a blueprint file.
+
+**Global export** — Run this command inside any authentik Worker container to export most currently created objects:
+
+```bash
+ak export_blueprint
+```
+
+**Flow export** — Export a specific flow with its stages, policies, and bindings from the Admin interface by clicking the **Export** (download) icon next to the flow in **Flows and Stages > Flows**.
+
+<Note>
+  Exported blueprints use hardcoded primary keys and no templating. You will typically need to clean up the output — removing unwanted objects and adding `!KeyOf` references before using it as a reusable blueprint.
+</Note>
+
+## Available model kinds
+
+The following table lists commonly used model identifiers. The full list is in the [blueprint JSON schema](https://goauthentik.io/blueprints/schema.json).
+
+| Model | Description |
+|-------|-------------|
+| `authentik_flows.flow` | Authentication, enrollment, recovery, or invalidation flow |
+| `authentik_flows.flowstagebinding` | Binds a stage to a flow at a given order |
+| `authentik_policies.policybinding` | Binds a policy, group, or user to a flow stage binding or application |
+| `authentik_policies_expression.expressionpolicy` | Python expression policy |
+| `authentik_core.user` | authentik user |
+| `authentik_core.group` | authentik group |
+| `authentik_core.token` | API token or app password |
+| `authentik_core.application` | Application |
+| `authentik_rbac.role` | RBAC role |
+| `authentik_stages_identification.identificationstage` | Identification (username/email) stage |
+| `authentik_stages_password.passwordstage` | Password stage |
+| `authentik_stages_user_login.userloginstage` | User login stage (creates the session) |
+| `authentik_stages_user_write.userwritestage` | Writes user data during enrollment |
+| `authentik_stages_prompt.promptstage` | Prompt form stage |
+| `authentik_stages_prompt.prompt` | Individual prompt field |
+| `authentik_stages_authenticator_validate.authenticatorvalidatestage` | MFA validation stage |
+| `authentik_providers_oauth2.oauth2provider` | OAuth2/OIDC provider |
+| `authentik_providers_saml.samlprovider` | SAML provider |
+| `authentik_providers_ldap.ldapprovider` | LDAP provider |
+| `authentik_providers_scim.scimprovider` | SCIM provider |
+| `authentik_providers_oauth2.scopemapping` | OAuth2 scope mapping |
+| `authentik_providers_saml.samlpropertymapping` | SAML property mapping |
+| `authentik_sources_ldap.ldapsourcepropertymapping` | LDAP source property mapping |
+| `authentik_providers_scim.scimmapping` | SCIM mapping |
+| `authentik_blueprints.metaapplyblueprint` | Meta model: apply another blueprint as a dependency |

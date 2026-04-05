@@ -1,0 +1,223 @@
+---
+title: Groups, roles, and permissions
+description: Learn how authentik uses groups to organize users, roles to collect permissions, and RBAC to delegate administrative access precisely.
+---
+
+authentik implements role-based access control (RBAC) through three building blocks: **groups**, **roles**, and **permissions**. Groups organize users. Roles collect permissions. Permissions define what actions are allowed on which objects.
+
+## Groups
+
+A group is a collection of users. Groups support a parent-child hierarchy, and users inherit role assignments and attributes from every group they belong to — including ancestor groups.
+
+### Group object properties
+
+| Property | Type | Description |
+|---|---|---|
+| `name` | string | Unique display name |
+| `group_uuid` | UUID | Primary key. Read-only |
+| `is_superuser` | boolean | When true, all members of this group (and descendant groups) are superusers |
+| `parents` | queryset | Parent groups; membership is inherited up the hierarchy |
+| `roles` | queryset | Roles directly assigned to this group |
+| `attributes` | JSON | Arbitrary key-value store; merged recursively with parent groups |
+
+Call `group.all_roles()` in a policy or property mapping to get all roles including those inherited from parent groups.
+
+### Group hierarchy
+
+Groups can be children of other groups. A user who is a member of a child group is also an effective member of the parent group. This means:
+
+- Bindings on a parent group apply to all users in all descendant groups.
+- Roles assigned to a parent group are inherited by all descendant groups and their users.
+- Attributes from all ancestor groups are merged together (recursively) and then merged with the user's own attributes.
+
+<Warning>
+The `is_superuser` flag is inherited by all descendant groups. Review every member of every descendant group before enabling it to avoid accidentally granting superuser access.
+</Warning>
+
+### Create a group
+
+<Steps>
+  <Step title="Navigate to Groups">
+    In the Admin interface, go to **Directory** > **Groups** and click **Create**.
+  </Step>
+  <Step title="Configure the group">
+    Fill in the following fields:
+
+    - **Name** — Unique display name.
+    - **Is superuser** — Grants all permissions to every member of this group. Use with caution.
+    - **Parent** — Optional parent group. Members of this group inherit the parent's roles.
+    - **Roles** — Roles to assign directly to this group.
+    - **Attributes** — Custom key-value attributes in YAML or JSON.
+  </Step>
+  <Step title="Save">
+    Click **Create**.
+  </Step>
+</Steps>
+
+### Manage group membership
+
+To add or remove users from a group, navigate to the group's detail page and use the **Users** tab. Alternatively, go to **Directory** > **Users**, click a user's name, and use the **Groups** tab on the user's detail page.
+
+### Delegating group membership management
+
+To allow a specific role to manage members of a group — without granting full admin access — assign the following object permissions on the target group:
+
+- **Can view group**
+- **Can add user to group**
+- **Can remove user from group**
+- **Can access admin interface** (for Admin interface access)
+
+The role also needs the global **Can view User** permission, or object-level view permissions on the specific users that should be manageable.
+
+## Roles
+
+A role is a named collection of permissions. Roles are the mechanism through which permissions reach users: a user has a permission if they have a role that holds that permission, or if they belong (directly or indirectly) to a group that has a role with that permission.
+
+<Note>
+Roles are intended to be assigned to groups, not individual users. However, authentik does support assigning a role directly to a user for cases where that is practical.
+</Note>
+
+### Superuser flag vs roles
+
+| | Superuser group flag | Role-based permissions |
+|---|---|---|
+| Scope | All permissions, everywhere | Precisely defined set of permissions |
+| Granularity | All-or-nothing | Fine-grained, per-object or global |
+| Recommended for | Administrators | Everyone else |
+
+Use the superuser flag only for trusted administrators. Use roles for everyone else.
+
+### Create a role
+
+<Steps>
+  <Step title="Navigate to Roles">
+    In the Admin interface, go to **Directory** > **Roles** and click **Create**.
+  </Step>
+  <Step title="Name the role">
+    Enter a unique, descriptive name (for example, `flow-managers` or `helpdesk`). Click **Create**.
+  </Step>
+  <Step title="Assign permissions">
+    Click the role's name to open its detail page, then click the **Permissions** tab to assign global or object permissions.
+  </Step>
+</Steps>
+
+### Assign a role to a group
+
+<Steps>
+  <Step title="Open the group">
+    Go to **Directory** > **Groups** and click the group's name.
+  </Step>
+  <Step title="Edit the group">
+    On the **Overview** tab, click **Edit** in the **Group Info** area.
+  </Step>
+  <Step title="Select roles">
+    In the **Update Group** dialog, move the desired roles from **Available Roles** to **Selected Roles** (hold Shift to select multiple). Click **Update**.
+  </Step>
+</Steps>
+
+All users in the group — and any descendant groups — now inherit the permissions attached to that role.
+
+## Permissions
+
+Permissions define exactly what a role can do and to which objects. There are two categories:
+
+### Global permissions
+
+Global permissions grant coarse-grained access across all objects of a type. For example, the global permission **Can change Flow** allows the holder to change any flow in the system.
+
+Some permissions only make sense globally, such as **Can access admin interface**, which is required before any Admin interface features become available.
+
+### Object permissions
+
+Object permissions grant access to a single specific object. For example, a role can have permission to change only the `default-authentication-flow` — it cannot change any other flow.
+
+Object permissions are listed on the **Permissions** tab of any object detail page in the Admin interface. Hover over a checkmark to see whether it comes from a global or object permission.
+
+### Viewing permissions
+
+<Tabs>
+  <Tab title="On a role">
+    1. Go to **Directory** > **Roles** and click the role's name.
+    2. Click the **Permissions** tab.
+    3. Use **Assigned global permissions** and **Assigned object permissions** sub-tabs to inspect the full permission set.
+  </Tab>
+  <Tab title="On an object">
+    1. Open any object that has a detail page (for example, a flow or a user).
+    2. Click the **Permissions** tab to see which roles have permissions on that specific object.
+  </Tab>
+  <Tab title="On a user">
+    1. Go to **Directory** > **Users** and click the user's name.
+    2. Click the **Roles** tab.
+    3. **Assigned Roles** shows roles directly assigned. **All Roles** shows all roles including those inherited from groups. Inherited roles are labeled accordingly.
+  </Tab>
+</Tabs>
+
+### Assigning permissions to a role
+
+<Steps>
+  <Step title="Open the role">
+    Go to **Directory** > **Roles** and click the role's name.
+  </Step>
+  <Step title="Add global permissions">
+    On the **Permissions** tab, click **Assigned Global Permissions**, then click **Assign Permission**. Select the permission(s) from the list and click **Add** > **Assign**.
+  </Step>
+  <Step title="Add object permissions">
+    On the **Permissions** tab, click **Permissions on this object**, then click **Assign Object Permission**. Select the target role object, toggle the desired permissions, and click **Assign**.
+  </Step>
+</Steps>
+
+### Granting Admin interface access
+
+To allow a non-superuser to access the Admin interface:
+
+1. Go to **Directory** > **Roles** and click the role's name.
+2. On the **Permissions** tab, click **Assigned Global Permissions** > **Assign Permission**.
+3. Search for `admin` and select **Can access admin interface**.
+4. Click **Add** > **Assign**.
+
+<Note>
+The `Can access admin interface` permission only unlocks the interface. Any actions within the Admin interface still require the appropriate global or object permissions to be assigned separately.
+</Note>
+
+## Initial permissions
+
+Initial permissions automatically assign object-level permissions to a role whenever a user with that role creates a new object. This is useful for teams that need to manage only the objects they create.
+
+<Steps>
+  <Step title="Create a role and group">
+    Create a role in **Directory** > **Roles**, then create a group in **Directory** > **Groups**, assign the role to the group, and add the relevant users.
+  </Step>
+  <Step title="Create an initial permissions object">
+    Go to **Directory** > **Initial Permissions** and click **Create**. Select the role and the permissions to grant automatically on each newly created object.
+  </Step>
+  <Step title="Verify Admin interface access">
+    Ensure the role also has the global **Can access admin interface** permission plus any global permissions needed to create the relevant object types.
+  </Step>
+</Steps>
+
+## Common RBAC patterns
+
+<AccordionGroup>
+  <Accordion title="Helpdesk: reset passwords and view users">
+    1. Create a role `helpdesk`.
+    2. Assign global permissions: **Can view User**, **Reset Password**.
+    3. Assign the `helpdesk` role to the helpdesk group.
+    4. Optionally, grant **Can access admin interface** so they can use the Admin interface.
+  </Accordion>
+  <Accordion title="Flow managers: create and edit flows only">
+    1. Create a role `flow-managers`.
+    2. Assign global permissions: **Can access admin interface**, **Can add Flow**, **Can change Flow**, **Can view Flow**.
+    3. Assign the role to the group. Members can create and manage flows but cannot touch other objects.
+  </Accordion>
+  <Accordion title="Read-only auditor">
+    1. Create a role `read-only`.
+    2. Assign global view permissions on all relevant object types.
+    3. Assign to the auditors group. Members can inspect the entire configuration but cannot modify anything.
+  </Accordion>
+  <Accordion title="Delegated group membership management">
+    1. Create a role `group-managers`.
+    2. Assign object permissions on the target group: **Can view group**, **Can add user to group**, **Can remove user from group**.
+    3. Assign global: **Can view User**, **Can access admin interface**.
+    4. Assign to the managers group. Members can add or remove users from that specific group only.
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,373 @@
+---
+title: OAuth2 / OIDC provider
+description: Configure authentik as an OpenID Connect and OAuth 2.0 provider. Covers grant types, PKCE, client credentials, scopes, token lifetimes, and signing.
+---
+
+The OAuth2/OIDC provider makes authentik act as an **OpenID Provider (OP)**, authenticating users for applications that implement OAuth 2.0 or OpenID Connect. All standard flows are supported: authorization code, implicit, hybrid, client credentials, and device code.
+
+<Note>
+To use authentik as a **Relying Party** (authenticating against an external IdP), configure an [OAuth source](/sources/social-logins) instead.
+</Note>
+
+## Endpoints
+
+All endpoints use the application slug. You can find your application's slug in **Applications > Applications**.
+
+| Endpoint | URL |
+|---|---|
+| Authorization | `/application/o/authorize/` |
+| Token | `/application/o/token/` |
+| User info | `/application/o/userinfo/` |
+| Token revoke | `/application/o/revoke/` |
+| Token introspection | `/application/o/introspect/` |
+| Device authorization | `/application/o/device/` |
+| End session | `/application/o/<slug>/end-session/` |
+| JWKS | `/application/o/<slug>/jwks/` |
+| OpenID configuration | `/application/o/<slug>/.well-known/openid-configuration` |
+
+<Warning>
+The slugs `authorize`, `token`, `device`, `userinfo`, `introspect`, and `revoke` are reserved and cannot be used as application slugs because they conflict with the global OAuth2 endpoints.
+</Warning>
+
+## Create an OAuth2/OIDC provider
+
+<Steps>
+  <Step title="Open the wizard">
+    Navigate to **Applications > Applications** and click **Create with Provider**.
+  </Step>
+  <Step title="Configure the application">
+    Enter a name, slug, and optional UI settings for the application, then click **Next**.
+  </Step>
+  <Step title="Select the provider type">
+    Choose **OAuth2/OIDC** and click **Next**.
+  </Step>
+  <Step title="Configure the provider">
+    Fill in the provider settings (see [Configuration reference](#configuration-reference) below) and click **Submit**.
+  </Step>
+</Steps>
+
+<Tip>
+To issue refresh tokens, add the `offline_access` scope mapping in the **Scope Mappings** field. Without it, only access tokens are issued.
+</Tip>
+
+## Configuration reference
+
+### Protocol settings
+
+<ParamField path="client_type" type="string" default="confidential">
+  Controls how the client authenticates to the token endpoint.
+
+  - `confidential` — client has a backend and can keep the `client_secret` private
+  - `public` — client is a browser app or mobile app that cannot store secrets securely; use with PKCE
+</ParamField>
+
+<ParamField path="client_id" type="string" required>
+  Auto-generated unique identifier for the application. Sent by the client in authorization requests to identify itself.
+</ParamField>
+
+<ParamField path="client_secret" type="string">
+  Auto-generated 128-character secret. Used by confidential clients to authenticate at the token endpoint. When no signing key is set, this secret is also used to sign JWTs with HS256.
+</ParamField>
+
+<ParamField path="redirect_uris" type="list">
+  Allowed redirect URIs. authentik validates the `redirect_uri` parameter on every authorization request against this list.
+
+  - Leave empty on first use; authentik saves the first redirect URI it receives.
+  - Use **Strict** mode for exact URL matching, or **Regex** mode for pattern matching. Escape dots in regex with `\.` to avoid wildcard matches.
+</ParamField>
+
+<ParamField path="sub_mode" type="string" default="hashed_user_id">
+  Determines the value of the `sub` claim in tokens.
+
+  - `hashed_user_id` — a stable, one-way hash of the user's internal ID (recommended)
+  - `user_id` — the raw numeric user ID
+  - `user_uuid` — the user's UUID
+  - `user_username` — the user's username
+  - `user_email` — the user's email address
+  - `user_upn` — the user's UPN attribute
+</ParamField>
+
+<ParamField path="issuer_mode" type="string" default="per_provider">
+  Controls the `iss` claim in issued tokens.
+
+  - `per_provider` — the issuer is the provider's own base URL: `/application/o/<slug>/`
+  - `global` — all providers share the same issuer (the authentik root URL)
+</ParamField>
+
+### Token lifetimes
+
+<ParamField path="access_code_validity" type="string" default="minutes=1">
+  How long an authorization code is valid before it expires. Format: `hours=1;minutes=2;seconds=3`.
+</ParamField>
+
+<ParamField path="access_token_validity" type="string" default="hours=1">
+  How long access tokens remain valid. Format: `hours=1;minutes=2;seconds=3`.
+</ParamField>
+
+<ParamField path="refresh_token_validity" type="string" default="days=30">
+  How long refresh tokens remain valid. Requires the `offline_access` scope. Format: `hours=1;minutes=2;seconds=3`.
+</ParamField>
+
+<ParamField path="refresh_token_threshold" type="string" default="seconds=0">
+  When renewing a token, if the current refresh token expires within this duration, a new refresh token is issued alongside the new access token. `seconds=0` means always issue a new refresh token.
+</ParamField>
+
+### Signing and encryption
+
+<ParamField path="signing_key" type="CertificateKeyPair">
+  Certificate used to sign JWTs asymmetrically. The algorithm is determined by the key type:
+  - RSA key → RS256
+  - EC P-256 → ES256
+  - EC P-384 → ES384
+  - EC P-521 → ES512
+
+  When no signing key is set, JWTs are signed symmetrically with the `client_secret` using HS256. The public key is exposed via the JWKS endpoint.
+</ParamField>
+
+<ParamField path="encryption_key" type="CertificateKeyPair">
+  When set, all issued JWTs are encrypted into JWEs using `RSA-OAEP-256` with `A256CBC-HS512`. Only the holder of the corresponding private key can decrypt them.
+</ParamField>
+
+<ParamField path="include_claims_in_id_token" type="boolean" default="true">
+  When enabled, scope claims are included directly in the `id_token`. Disable this for applications that always fetch claims from the userinfo endpoint, to keep tokens small.
+</ParamField>
+
+### Logout
+
+<ParamField path="logout_uri" type="string">
+  The client's logout URI. Used for front-channel logout flows.
+</ParamField>
+
+<ParamField path="logout_method" type="string" default="backchannel">
+  How logout notifications are sent to the client.
+  - `backchannel` — server-to-server POST request (recommended)
+  - `frontchannel` — hidden iframe in the user's browser
+</ParamField>
+
+## Grant types and flows
+
+### Authorization code
+
+The most common and secure flow. The client redirects the user to authentik, receives a short-lived authorization code, and exchanges it for tokens in a back-channel request authenticated with `client_id` and `client_secret`.
+
+```mermaid
+sequenceDiagram
+    participant user as User
+    participant rp as Application (RP)
+    participant op as authentik (OP)
+
+    user->>rp: Access application
+    rp->>user: Redirect to /application/o/authorize/
+    user->>op: Authenticate
+    op->>rp: Redirect with authorization code
+    rp->>op: POST /application/o/token/ (exchange code)
+    op->>rp: Access token (+ refresh token if offline_access)
+    rp->>user: Logged in
+```
+
+### PKCE (Proof Key for Code Exchange)
+
+PKCE strengthens the authorization code flow for public clients by preventing authorization code interception attacks. The client generates a `code_verifier`, hashes it into a `code_challenge`, and sends the challenge with the authorization request. The verifier is sent at token exchange time so authentik can confirm the same client initiated both requests.
+
+PKCE is recommended for all public clients (SPAs, mobile apps).
+
+### Implicit (legacy)
+
+<Warning>
+The OAuth 2.0 Security Best Current Practice recommends against the implicit flow. Use authorization code with PKCE instead.
+</Warning>
+
+Tokens are returned directly from the authorization endpoint without a back-channel exchange. Intended for legacy browser applications with no backend.
+
+### Hybrid
+
+Combines elements of authorization code and implicit flows. Useful when an application needs an ID token immediately from the authorization endpoint while retrieving access and refresh tokens via the back-channel code exchange.
+
+### Client credentials (machine-to-machine)
+
+Used for server-to-server authentication without a user. In authentik, machine clients authenticate using a username and an **app password token** (not the standard `client_id` + `client_secret` pair, since only one client secret can exist per provider at a time).
+
+<Tabs>
+  <Tab title="Username and app password">
+    ```http
+    POST /application/o/token/ HTTP/1.1
+    Host: authentik.company
+    Content-Type: application/x-www-form-urlencoded
+
+    grant_type=client_credentials&
+    client_id=<client_id>&
+    username=<username>&
+    password=<app_password>&
+    scope=profile
+    ```
+  </Tab>
+  <Tab title="Base64 credentials">
+    Encode `username:app_password` as base64 and pass it as `client_secret`:
+
+    ```http
+    POST /application/o/token/ HTTP/1.1
+    Host: authentik.company
+    Content-Type: application/x-www-form-urlencoded
+
+    grant_type=client_credentials&
+    client_id=<client_id>&
+    client_secret=<base64(username:app_password)>&
+    scope=profile
+    ```
+  </Tab>
+  <Tab title="Auto service account">
+    Pass the provider's `client_secret` directly. authentik creates a service account named `ak-<provider_name>-client_credentials` automatically:
+
+    ```http
+    POST /application/o/token/ HTTP/1.1
+    Host: authentik.company
+    Content-Type: application/x-www-form-urlencoded
+
+    grant_type=client_credentials&
+    client_id=<client_id>&
+    client_secret=<client_secret>&
+    scope=profile
+    ```
+  </Tab>
+  <Tab title="JWT assertion">
+    Authenticate with an existing JWT (externally or authentik-issued):
+
+    ```http
+    POST /application/o/token/ HTTP/1.1
+    Host: authentik.company
+    Content-Type: application/x-www-form-urlencoded
+
+    grant_type=client_credentials&
+    client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer&
+    client_assertion=<jwt>&
+    client_id=<client_id>
+    ```
+
+    Configure accepted external JWTs by selecting **Federated OIDC Sources** on the provider. Configure accepted authentik JWTs by selecting **Federated OIDC Providers**.
+  </Tab>
+</Tabs>
+
+### Device code
+
+For devices with limited input (smart TVs, CLI tools, IoT devices). The device requests a user code and a verification URL, displays them to the user, and polls the token endpoint until the user completes authentication on a separate device.
+
+Initiate the flow:
+
+```http
+POST /application/o/device/ HTTP/1.1
+Host: authentik.company
+Content-Type: application/x-www-form-urlencoded
+
+client_id=<client_id>&
+scope=openid email
+```
+
+Poll for the token:
+
+```http
+POST /application/o/token/ HTTP/1.1
+Host: authentik.company
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=urn:ietf:params:oauth:grant-type:device_code&
+client_id=<client_id>&
+device_code=<device_code>
+```
+
+<Note>
+Device code flow requires a flow with designation `Stage Configuration` to be set as the **Default code flow** on the active brand under **System > Brands**.
+</Note>
+
+### Refresh token grant
+
+<Note>
+From authentik 2024.2, the refresh token grant requires the `offline_access` scope to be configured on both the provider and requested by the client.
+</Note>
+
+Refresh tokens allow long-lived access without re-authenticating. Add the `offline_access` scope mapping to the provider, and request the `offline_access` scope in the authorization request.
+
+## Scopes
+
+### Built-in scopes
+
+| Scope | Description |
+|---|---|
+| `openid` | Required by the OIDC spec. Signals that this is an OIDC request. Adds no claims by itself. |
+| `profile` | Basic profile information: username, full name, group membership. |
+| `email` | User's email address. Also sets `email_verified` (defaults to `false` since authentik 2025.10). |
+| `entitlements` | Application entitlement data for the current user. |
+| `offline_access` | Requests a refresh token in addition to the access token. |
+| `goauthentik.io/api` | Grants the token access to the authentik API on behalf of the user. |
+
+### GitHub compatibility scopes
+
+For applications using GitHub OAuth compatibility mode:
+
+| Scope | Description |
+|---|---|
+| `user`, `read:user` | Accepted for compatibility, grants no additional access. |
+| `user:email` | Read-only access to `/user` including email address. |
+| `read:org` | Read-only access to `/user/teams` (user's groups mapped as teams). |
+
+### `email_verified` claim
+
+Since authentik 2025.10, `email_verified` defaults to `false`. Some applications require it to be `true`. You can override this with a custom scope mapping:
+
+```python
+return {
+    "email": request.user.email,
+    "email_verified": True,
+}
+```
+
+For better security, store the verified status as a user attribute and reference it dynamically:
+
+```python
+return {
+    "email": request.user.email,
+    "email_verified": request.user.attributes.get("email_verified", False),
+}
+```
+
+### Scope authorization
+
+By default, any user with access to an application can request any configured scope. To add per-scope authorization logic, bind an expression policy to the application:
+
+```python
+if "admin-scope" in request.context["oauth_scopes"]:
+    return ak_is_group_member(request.user, name="admins")
+return True
+```
+
+### Custom scope mappings
+
+Create scope mappings under **Customization > Property Mappings**. The expression must return a dictionary; its keys are added as claims to access and ID tokens.
+
+```python
+# Add a custom department claim
+return {
+    "department": request.user.attributes.get("department", ""),
+    "cost_center": request.user.attributes.get("cost_center"),
+}
+```
+
+## Back-channel logout
+
+Back-channel logout lets authentik notify connected clients when a user's session is terminated, without requiring the user's browser to be active. authentik sends a signed `logout_token` JWT to the client's configured logout URI via a server-to-server POST request.
+
+Configure back-channel logout by:
+
+1. Setting **Logout Method** to `Back-channel` on the provider.
+2. Providing the client's **Logout URI**.
+
+## Redirect URI advanced configuration
+
+For applications with many redirect URIs, use regex mode instead of listing each one:
+
+```text
+^https://.*\.example\.com/callback$
+```
+
+<Warning>
+In regex mode, a literal `.` matches any character. Always escape dots in domain names as `\.` to prevent unintended matches.
+</Warning>

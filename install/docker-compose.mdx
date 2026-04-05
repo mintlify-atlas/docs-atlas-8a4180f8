@@ -1,0 +1,168 @@
+---
+title: Docker Compose installation
+description: Install authentik on Docker Compose for small and test environments.
+---
+
+This method is recommended for small setups and test environments. For production at scale, see the [Kubernetes installation](/install/kubernetes).
+
+## Requirements
+
+- A host with at least **2 CPU cores** and **2 GB of RAM**
+- Docker with Compose v2 (the `docker compose` plugin, not the legacy `docker-compose` binary)
+
+<Note>
+If you are on an older Docker installation, follow the [Docker Compose migration guide](https://docs.docker.com/compose/migrate/) to upgrade to Compose v2.
+</Note>
+
+## Installation
+
+<Steps>
+
+<Step title="Download the Compose file">
+
+Navigate to the directory where you want to run authentik, then download the official `compose.yml`:
+
+<CodeGroup>
+
+```bash Linux
+wget https://docs.goauthentik.io/compose.yml
+```
+
+```bash macOS
+curl -O https://docs.goauthentik.io/compose.yml
+```
+
+</CodeGroup>
+
+The downloaded file pins a specific authentik version. Each time you upgrade, download a new `compose.yml` that references the target version.
+
+</Step>
+
+<Step title="Generate secrets">
+
+Generate a PostgreSQL password and a secret key and write them to a `.env` file:
+
+```bash
+echo "PG_PASS=$(openssl rand -base64 36 | tr -d '\n')" >> .env
+echo "AUTHENTIK_SECRET_KEY=$(openssl rand -base64 60 | tr -d '\n')" >> .env
+```
+
+<Warning>
+PostgreSQL passwords longer than 99 characters are not supported due to a PostgreSQL limitation. The `base64 36` command above produces a password well within that limit.
+</Warning>
+
+`AUTHENTIK_SECRET_KEY` is used to sign session cookies. Changing it after the first start invalidates all active sessions.
+
+To enable anonymous error reporting to help the authentik team improve the product, also add:
+
+```bash
+echo "AUTHENTIK_ERROR_REPORTING__ENABLED=true" >> .env
+```
+
+</Step>
+
+<Step title="Configure custom ports (optional)">
+
+By default, authentik listens on port **9000** (HTTP) and **9443** (HTTPS) inside the container, exposed on the same ports of the host. To expose authentik on ports 80 and 443 instead, add these variables to your `.env` file:
+
+```bash
+COMPOSE_PORT_HTTP=80
+COMPOSE_PORT_HTTPS=443
+```
+
+</Step>
+
+<Step title="Configure email (optional but recommended)">
+
+Authentik uses a global email configuration to send administrator alerts, configuration warnings, new release notifications, and end-user verification and recovery emails.
+
+Add the following variables to your `.env` file, replacing the placeholder values:
+
+```bash
+AUTHENTIK_EMAIL__HOST=smtp.example.com
+AUTHENTIK_EMAIL__PORT=587
+AUTHENTIK_EMAIL__USERNAME=authentik@example.com
+AUTHENTIK_EMAIL__PASSWORD=your-smtp-password
+AUTHENTIK_EMAIL__USE_TLS=true
+AUTHENTIK_EMAIL__FROM=authentik@example.com
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AUTHENTIK_EMAIL__HOST` | `localhost` | SMTP server hostname |
+| `AUTHENTIK_EMAIL__PORT` | `25` | SMTP port |
+| `AUTHENTIK_EMAIL__USERNAME` | _(empty)_ | SMTP username |
+| `AUTHENTIK_EMAIL__PASSWORD` | _(empty)_ | SMTP password |
+| `AUTHENTIK_EMAIL__USE_TLS` | `false` | Enable STARTTLS |
+| `AUTHENTIK_EMAIL__USE_SSL` | `false` | Enable SMTPS (port 465) |
+| `AUTHENTIK_EMAIL__TIMEOUT` | `10` | Connection timeout in seconds |
+| `AUTHENTIK_EMAIL__FROM` | `authentik@localhost` | From address. Use `Display Name <addr@domain>` format to set a display name. |
+
+</Step>
+
+<Step title="Start authentik">
+
+Pull the container images and start the stack:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+<Warning>
+Do not mount `/etc/timezone` or `/etc/localtime` into authentik containers. authentik operates in UTC internally, and overriding the timezone causes issues with OAuth and SAML token validation.
+</Warning>
+
+The stack starts three services:
+
+| Service | Role |
+|---------|------|
+| `server` | Handles HTTP/S requests, API calls, and flow execution |
+| `worker` | Runs background tasks: email delivery, event notifications, system tasks |
+| `postgresql` | Stores all authentik configuration and session data |
+
+</Step>
+
+<Step title="Access the initial setup">
+
+Open your browser and navigate to:
+
+```
+http://<your-host-ip-or-hostname>:9000/if/flow/initial-setup/
+```
+
+<Note>
+The URL must end with a trailing slash `/`. Without it, you will receive a `Not Found` error. Verify that the `server`, `worker`, and `postgresql` containers are all running and healthy with `docker compose ps`.
+</Note>
+
+You will be prompted to set a password for the `akadmin` user, the built-in administrator account.
+
+</Step>
+
+</Steps>
+
+## Docker socket and outposts
+
+The default `compose.yml` mounts the Docker socket into the worker container:
+
+```yaml
+volumes:
+  - /var/run/docker.sock:/var/run/docker.sock
+```
+
+This allows authentik to automatically deploy and manage [outposts](https://docs.goauthentik.io/docs/add-secure-apps/outposts/) (for LDAP, Proxy, RADIUS, and RAC providers) as Docker containers. Mounting the Docker socket grants significant privileges to the worker container. To reduce that risk:
+
+- Use a [Docker Socket Proxy](https://docs.goauthentik.io/docs/add-secure-apps/outposts/integrations/docker#docker-socket-proxy) as an intermediary.
+- Or remove the mount entirely and [deploy outposts manually](https://docs.goauthentik.io/docs/add-secure-apps/outposts/manual-deploy-docker-compose).
+
+## Verify your configuration
+
+After starting authentik, you can dump the full resolved configuration to verify environment variables were applied correctly:
+
+```bash
+docker compose run --rm worker ak dump_config
+```
+
+## Next steps
+
+Now that authentik is running, follow the [First steps](/install/first-steps) guide to set up your first application and add users.

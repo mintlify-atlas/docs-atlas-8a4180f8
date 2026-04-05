@@ -1,0 +1,240 @@
+---
+title: Flows overview
+description: Learn what flows are, how they work, their designations, executors, and how to configure stage bindings in authentik.
+---
+
+Flows are the central building block of authentik's authentication and authorization system. A flow describes a sequence of [stages](/flows/stages) that a user must complete to accomplish a task — logging in, enrolling an account, recovering credentials, and more. [Policies](/policies/overview) can be bound to flows and individual stage bindings to make that sequence conditional and dynamic.
+
+```
+Flow
+ └── Stage binding (order 10) ──► Identification Stage
+      └── Policy binding        ──► Event Matcher Policy
+ └── Stage binding (order 20) ──► Password Stage
+ └── Stage binding (order 30) ──► Authenticator Validation Stage
+ └── Stage binding (order 40) ──► User Login Stage
+```
+
+When all stages in a flow complete successfully, authentik considers the flow finished and redirects the user to their destination.
+
+## How flows work
+
+<Steps>
+  <Step title="Flow selection">
+    authentik determines which flow to use by first checking the active **Brand** for a default flow of the required designation. If no brand default is set, authentik evaluates all flows with the matching designation, runs their attached policies against the current request, and selects the first passing flow sorted by `slug`.
+  </Step>
+  <Step title="Flow planning">
+    When a flow is executed, authentik runs the flow planner. The planner evaluates which stages to include by checking policy bindings that have **Evaluate when flow is planned** enabled. The result is a **flow plan** — an ordered list of stages to execute.
+
+    <Note>
+      Stages whose bindings have **Evaluate when stage is run** enabled (the default) are not part of the initial plan. They are evaluated dynamically as the user progresses through the flow. This allows the plan to change at runtime based on user input.
+    </Note>
+  </Step>
+  <Step title="Stage execution">
+    The flow executor presents each stage to the user in order. After the user satisfies a stage's requirements, the executor advances to the next planned stage. If a stage binding's policies fail at runtime, the stage is skipped or the flow is denied depending on the binding configuration.
+  </Step>
+  <Step title="Flow completion">
+    After the last stage completes, the user is redirected to the URL stored in `context['redirect']`, or to the default interface if no redirect was set.
+  </Step>
+</Steps>
+
+## Flow designations
+
+Every flow has exactly one **designation** that determines when authentik uses it. The designation is set when the flow is created and cannot be changed later without re-creating the flow.
+
+<AccordionGroup>
+  <Accordion title="Authentication">
+    Used to authenticate a user. This flow is shown to any unauthenticated user who tries to access a protected resource. It must always end with a **User Login** stage, which attaches the pending user to the current session.
+
+    **Typical stages:** Identification → Password → Authenticator Validation → User Login
+  </Accordion>
+
+  <Accordion title="Authorization">
+    Used to authorize access to a specific application. Defined per-provider when the provider is created. Use this designation to add extra verification (consent, MFA step-up) before a user accesses an application.
+
+    **Typical stages:** Consent → (optional additional verification)
+  </Accordion>
+
+  <Accordion title="Enrollment">
+    Used to create new user accounts. Can include any number of verification stages. Must end with a **User Write** stage to persist the new account to the database.
+
+    **Typical stages:** Prompt (collect user data) → Email (verification) → User Write → User Login
+  </Accordion>
+
+  <Accordion title="Invalidation">
+    Used to invalidate a user session (log out). Two built-in invalidation flows exist:
+    - `default-invalidation-flow`: Initiated from authentik directly. Includes a **User Logout** stage that ends the session and triggers Single Logout for all connected applications.
+    - `default-provider-invalidation-flow`: Initiated from an application (OIDC, SAML, Proxy, RAC). By default does **not** include a User Logout stage, so only the application session ends while the authentik session remains active.
+  </Accordion>
+
+  <Accordion title="Recovery">
+    Used to recover access to an account. Typically starts with an **Identification** stage to locate the user, then includes verification stages (email link, CAPTCHA), followed by a **Prompt** stage for a new password and a **User Write** stage to save it.
+
+    **Typical stages:** Identification → Email → Prompt (new password) → User Write
+  </Accordion>
+
+  <Accordion title="Stage configuration">
+    Used for general account self-service configuration. No constraints are imposed on stage contents. Authentik uses this designation by default for flows that configure authenticators (TOTP setup, password change, etc.).
+  </Accordion>
+
+  <Accordion title="Unenrollment">
+    Used to delete a user account. Can include verification stages. The final stage must be a **User Delete** stage.
+
+    **Typical stages:** Email → Prompt (confirmation) → User Delete
+  </Accordion>
+</AccordionGroup>
+
+## Flow configuration options
+
+### Core settings
+
+| Field | Description |
+|---|---|
+| **Name** | Internal descriptive name shown in the Admin interface. |
+| **Title** | Title shown to users while executing the flow. |
+| **Slug** | URL-safe identifier that appears in the flow's URL (`/if/flow/<slug>/`). Must be unique. |
+| **Designation** | The purpose of the flow. See [designations](#flow-designations) above. |
+
+### Authentication requirement
+
+Controls which users can initiate the flow. Set under the **Authentication** field.
+
+| Value | Description |
+|---|---|
+| `none` | No authentication requirement. Anyone can initiate the flow. |
+| `require_authenticated` | The user must already be authenticated. |
+| `require_unauthenticated` | The user must **not** be authenticated. |
+| `require_superuser` | The user must be a superuser. |
+| `require_redirect` | The flow can only be started after being redirected from a Redirect stage. |
+| `require_outpost` | The flow can only be initiated by an Outpost (e.g., LDAP or RADIUS). |
+
+### Behavior settings
+
+| Field | Description |
+|---|---|
+| **Compatibility mode** | Uses a DOM polyfill instead of Shadow DOM for better compatibility with password managers on mobile devices. |
+| **Denied action** | What happens when a policy denies access to the flow. `message_continue` shows a message and redirects to `?next` if set; `message` always shows an error message; `continue` always redirects. |
+| **Policy engine mode** | Whether `all` policies must pass or `any` single policy must pass to allow access. |
+
+### Appearance settings
+
+| Field | Description |
+|---|---|
+| **Layout** | Controls the visual layout of the flow executor. Options: `stacked` (default), `content_left`, `content_right`, `sidebar_left`, `sidebar_right`. |
+| **Background** | Optional background image overriding the brand default. |
+
+## Flow executors
+
+A flow executor is the environment in which a flow runs. All executors share the same underlying API.
+
+<CardGroup cols={2}>
+  <Card title="Default (if-flow)" icon="globe">
+    The standard web-based executor at `/if/flow/<slug>/`. All stages are compatible. Supports all layout options and the Flow Inspector.
+  </Card>
+  <Card title="User settings" icon="user">
+    Renders flows embedded inside the user settings interface. Used for self-service configuration flows (TOTP setup, password change).
+  </Card>
+  <Card title="Headless" icon="terminal">
+    An API-driven executor for machine-to-machine flows. Used by outposts for LDAP and RADIUS authentication.
+  </Card>
+  <Card title="Single-page flow (SFE)" icon="window">
+    A simplified executor that renders the entire flow on a single page without redirects. Useful for embedded authentication scenarios.
+  </Card>
+</CardGroup>
+
+## Stage bindings
+
+A **stage binding** connects a stage to a flow. It controls the order in which stages are presented and can carry its own policy bindings to make a stage conditional.
+
+### Binding configuration options
+
+| Field | Default | Description |
+|---|---|---|
+| **Order** | — | Integer that determines the execution order. Lower numbers execute first. |
+| **Evaluate when flow is planned** | `false` | When enabled, the binding's policies are evaluated once at plan time. The stage is either included or excluded from the plan before the user sees anything. |
+| **Re-evaluate policies** | `true` | When enabled, the binding's policies are evaluated again when the stage is actually presented. Use this for policies that depend on flow context set by earlier stages. |
+| **Invalid response action** | `retry` | How to handle an invalid user response: `retry` (show the same stage again with an error), `restart` (restart the flow from the beginning), or `restart_with_context` (restart but keep the current flow context). |
+
+<Warning>
+  Do not enable **Evaluate when flow is planned** for policies that need to inspect values set by earlier stages (such as `pending_user` or `prompt_data`). Those values do not exist yet at plan time. Use **Re-evaluate policies** instead.
+</Warning>
+
+### Binding targets
+
+A stage binding can carry policy bindings of three types:
+
+- **Policy** — the result of evaluating a policy expression or rule.
+- **Group** — passes if the `pending_user` is a member of the specified group.
+- **User** — passes if the `pending_user` matches the specified user exactly.
+
+### Bind a stage to a flow
+
+<Steps>
+  <Step title="Open the flow">
+    In the Admin interface, navigate to **Flows and Stages > Flows** and click the name of the flow.
+  </Step>
+  <Step title="Open Stage Bindings">
+    Click the **Stage Bindings** tab at the top of the flow detail page.
+  </Step>
+  <Step title="Add a stage binding">
+    Click **Create and bind Stage** to create a new stage and bind it in one step, or click **Bind existing stage** to bind a stage you have already created.
+  </Step>
+  <Step title="Configure the binding">
+    Set the **Order** and adjust the evaluation options, then click **Finish**.
+  </Step>
+</Steps>
+
+## Flow context
+
+Each flow execution maintains an independent **context** — a dictionary that carries data between stages and policies. Stages read from and write to this context as the user progresses through the flow.
+
+### Reserved context keys
+
+| Key | Type | Set by | Description |
+|---|---|---|---|
+| `pending_user` | User object | Identification stage | The user currently executing the flow. |
+| `prompt_data` | Dictionary | Prompt stage | Data collected by prompt fields. Keys match the `field_key` of each prompt. |
+| `redirect` | String | authentik core | The URL to redirect the user to after the flow completes. |
+| `pending_user_identifier` | String | Identification stage | Raw identifier entered by the user when **Show matched user** is disabled. |
+| `application` | Application object | authentik core | The application the user is trying to access when redirected from a secured resource. |
+| `source` | Source object | Source stage | The external source the user is authenticating with. |
+| `is_sso` | Boolean | authentik core | `True` when the flow was triggered via an external SSO source or application authorization. |
+| `is_restored` | Token object | Email stage / Source stage | Set when a flow execution is resumed from a token link (e.g., an email link). |
+| `auth_method` | String | Password stage | The authentication method used. Values: `password`, `auth_mfa`, `auth_webauthn_pwl`, `jwt`, `app_password`, `ldap`, `mtls`. |
+| `auth_method_args` | Dictionary | Password/MFA stages | Additional arguments about the authentication method. |
+
+<Note>
+  Keys prefixed with `goauthentik.io/` are used internally by authentik and may change between releases without notice. Do not modify them in policies unless you understand the implications.
+</Note>
+
+## Flow Inspector
+
+The Flow Inspector lets administrators step through a flow execution and observe the context at each stage — useful for debugging complex flows or policy interactions.
+
+To access the Inspector:
+
+1. Navigate to **Flows and Stages > Flows** and click the flow name.
+2. Under **Execute Flow**, click **Use Inspector**.
+3. The flow opens in a new tab with the Inspector panel on the right.
+
+Alternatively, append `?inspector` to any flow URL if you have the **Can inspect a Flow's execution** permission.
+
+<Warning>
+  The Inspector executes the flow normally. Stages like User Write will still write data. Do not run the Inspector on production flows with real data unless you intend to commit the changes.
+</Warning>
+
+The Inspector panel shows:
+
+- **Next stage** — the currently planned next stage name, kind, and UUID.
+- **Plan history** — which stages have run, which is active, and what is planned next.
+- **Current plan context** — the full flow context dictionary including any passwords entered.
+- **Session ID** — the unique session identifier for debugging state loss issues.
+
+## Import and export
+
+Flows can be exported as YAML [blueprints](/developer/blueprints) and imported into other authentik instances. This is useful for sharing flows with the community or for disaster recovery.
+
+<Warning>
+  Flow imports are blueprint files and may contain objects beyond the flow itself (policies, users, groups, etc.). Only import files from trusted sources, and review the blueprint contents before importing.
+</Warning>
+
+To export a flow, open the flow detail page in the Admin interface and click **Export**. To import, navigate to **Flows and Stages > Flows** and click **Import**.

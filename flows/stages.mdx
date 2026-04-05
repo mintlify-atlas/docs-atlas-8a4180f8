@@ -1,0 +1,490 @@
+---
+title: Stages
+description: Reference for all available authentik stages — identification, password, MFA authenticators, consent, email, prompt, user login, user write, and more.
+---
+
+A stage represents a single step within a [flow](/flows/overview). Each stage has a specific purpose: collecting credentials, verifying an authenticator, writing data to a user record, sending an email, and so on. Stages are reusable — the same stage instance can be bound to multiple flows.
+
+## Create a stage
+
+<Steps>
+  <Step title="Open Stages">
+    In the Admin interface, navigate to **Flows and Stages > Stages**.
+  </Step>
+  <Step title="Create">
+    Click **Create**, select the stage type, and click **Next**.
+  </Step>
+  <Step title="Configure">
+    Fill in the stage-specific settings and click **Finish**.
+  </Step>
+  <Step title="Bind to a flow">
+    Navigate to the flow you want to add this stage to, click the **Stage Bindings** tab, and bind the stage with the appropriate order and evaluation settings. See [stage bindings](/flows/overview#stage-bindings).
+  </Step>
+</Steps>
+
+---
+
+## Identification stage
+
+The Identification stage presents a form for users to identify themselves before any credential is checked. It is typically the first stage in an authentication or recovery flow.
+
+### User fields
+
+Select which fields the user can enter to identify themselves. Multiple fields can be selected simultaneously.
+
+| Field | Description |
+|---|---|
+| `email` | Matches against the user's email address. |
+| `username` | Matches against the user's username. |
+| `upn` | Matches against the `upn` attribute, typically imported from an LDAP source. |
+
+If no fields are selected, only the configured external sources are shown.
+
+### Configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| **Password stage** | None | When set, a password field is shown on the same form as the identifier. The referenced Password stage must **not** also be bound separately to the flow. |
+| **CAPTCHA stage** | None | Runs a CAPTCHA check silently in the background while the user types. The referenced CAPTCHA stage must use **Invisible** mode and must **not** be bound separately. |
+| **WebAuthn stage** | None | Enables passkey autofill (WebAuthn conditional UI). When set, the browser's built-in passkey picker appears when the user focuses the username field. Requires HTTPS and a configured Authenticator Validation stage that allows the WebAuthn device class. |
+| **Case-insensitive matching** | `true` | Matches user fields regardless of letter case. |
+| **Show matched user** | `true` | When a valid identifier is entered, shows the user's avatar and display name. When disabled, the raw typed value is shown and stored in `context['pending_user_identifier']`. |
+| **Pretend user exists** | `true` | Accepts any identifier that passes format validation (e.g., any valid email when Email is the only user field), even if no matching user exists. Downstream stages handle the missing user gracefully to prevent user enumeration. |
+| **Enable "Remember me on this device"** | `false` | Shows a toggle that stores the username in the browser. On subsequent logins, the username field is pre-filled and the stage advances directly to the password prompt. |
+| **Enrollment flow** | None | Links an enrollment flow at the bottom of the identification form ("Need an account? Sign up."). Must have the **Enrollment** designation. |
+| **Recovery flow** | None | Links a recovery flow at the bottom of the identification form ("Forgot username or password?"). Must have the **Recovery** designation. |
+| **Passwordless flow** | None | Links a passwordless authentication flow. Must have the **Authentication** designation. |
+| **Sources** | None | External sources (OAuth, SAML, etc.) to show as login buttons below the identification form. |
+| **Show source labels** | `false` | When enabled, source buttons show their label text in addition to their icon. |
+
+<Note>
+  When exactly one source is selected and no user fields are configured, authentik automatically redirects the user to that source — unless a Passwordless flow is also configured.
+</Note>
+
+---
+
+## Password stage
+
+The Password stage prompts the user for their password and validates it against one or more configured authentication backends.
+
+### Backends
+
+Select one or more backends. authentik tries each selected backend in order until one succeeds.
+
+| Backend | Description |
+|---|---|
+| **User database + standard password** | Validates against the password hash stored in authentik's database. |
+| **User database + app passwords** | Validates against app passwords (tokens) created by the user or an administrator. |
+| **User database + LDAP password** | Validates against an LDAP source bound to the user. |
+| **User database + Kerberos password** | Validates against a Kerberos source bound to the user. |
+
+### Configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| **Backends** | — | One or more authentication backends (see above). Required. |
+| **Failed attempts before cancel** | `5` | Number of incorrect password attempts before the flow is cancelled. To lock the user out, combine a Reputation policy with a User Write stage. |
+| **Allow show password** | `false` | Adds a "show password" toggle to the input field. |
+| **Configuration flow** | None | A **Stage configuration** flow that allows authenticated users to change their password via the user settings interface. |
+
+After a successful validation, the stage writes `context['user_backend']` (the backend used) and `context['auth_method']` (set to `password`) into the flow context.
+
+### Passwordless bypass
+
+To skip the Password stage for users who have a registered authenticator, bind an Expression policy to the stage binding with **Evaluate when stage is run** enabled:
+
+```python
+# Skip password stage for users with a WebAuthn device
+from authentik.stages.authenticator_webauthn.models import WebAuthnDevice
+return WebAuthnDevice.objects.filter(
+    user=request.context["pending_user"],
+    confirmed=True
+).exists()
+```
+
+---
+
+## Authenticator stages
+
+Authenticator setup stages enroll a new device for a user. These are typically used in **Stage configuration** flows or embedded in enrollment flows. To *validate* an already-enrolled device during login, use the [Authenticator Validation stage](#authenticator-validation-stage).
+
+<AccordionGroup>
+  <Accordion title="TOTP Authenticator Setup stage">
+    Enrolls a time-based one-time password (TOTP) device. Displays a QR code the user scans with an authenticator app (Google Authenticator, Aegis, etc.).
+
+    **Configuration options:**
+
+    | Option | Description |
+    |---|---|
+    | **Digits** | `6` (widely compatible) or `8` (not compatible with Google Authenticator). |
+    | **Friendly name** | Optional display name shown to the user instead of the verbose stage name. |
+    | **Configuration flow** | A Stage configuration flow that lets authenticated users manage their TOTP device from user settings. |
+
+    The TOTP device uses SHA1, a 30-second time step, and a tolerance of ±1 step by default.
+  </Accordion>
+
+  <Accordion title="WebAuthn Authenticator Setup stage">
+    Enrolls a WebAuthn device — passkeys, hardware security keys (FIDO2/U2F), or platform biometrics (Touch ID, Windows Hello).
+
+    Requires HTTPS (except on `localhost`). The enrolled credential type depends on the authenticator and browser.
+  </Accordion>
+
+  <Accordion title="Duo Authenticator Setup stage">
+    Enrolls a Duo device by linking the authentik user to a Duo user account. Requires a configured Duo integration (API hostname, integration key, secret key).
+  </Accordion>
+
+  <Accordion title="SMS Authenticator Setup stage">
+    Enrolls an SMS-based OTP device. Supports Twilio and a generic HTTP provider. The user receives a code via SMS to confirm enrollment.
+  </Accordion>
+
+  <Accordion title="Static Authenticator Setup stage">
+    Generates a set of static one-time recovery codes. Users download or copy these codes; each code can only be used once.
+  </Accordion>
+
+  <Accordion title="Email Authenticator Setup stage">
+    Enrolls an email-based OTP device. A verification code is sent to the user's email address during setup.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Authenticator Validation stage
+
+Validates an already-enrolled authenticator device. This is the stage to add to authentication flows to enforce MFA.
+
+### Device classes
+
+Select which device classes are allowed for this validation step. All enrolled devices matching the selected classes are offered to the user.
+
+- TOTP
+- WebAuthn
+- Duo
+- SMS
+- Static
+- Email
+
+### Not configured action
+
+Controls what happens when the pending user has no enrolled devices in any of the selected classes.
+
+| Action | Description |
+|---|---|
+| **Skip** | The validation stage is skipped and the flow continues. |
+| **Deny** | Access is denied and the flow execution ends. |
+| **Configure** | The validation stage succeeds and a **Configuration stage** is injected into the flow so the user can enroll a device. Requires a **Configuration stage** to be set on this stage. |
+
+### Configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| **Device classes** | All | Which authenticator device classes are accepted. |
+| **Not configured action** | Skip | What to do when the user has no matching device. |
+| **Configuration stage** | None | Required when **Not configured action** is set to **Configure**. The stage injected to guide the user through device enrollment. |
+| **Last validation threshold** | `0` (always) | When set to a non-zero duration, validation is skipped if the user already validated within this window. Syntax: `hours=1,minutes=30`. |
+| **WebAuthn device type restrictions** | None | Optionally restrict which WebAuthn device types (by AAGUID) are accepted. Only applies to devices enrolled with authentik 2024.4 or later. |
+
+### Passwordless authentication
+
+WebAuthn devices support passwordless (passkey) login. To configure:
+
+1. Create a new flow with the **Authentication** designation.
+2. Add an Authenticator Validation stage as the first stage, with the **WebAuthn** device class allowed.
+3. Add any additional verification stages.
+4. Add a **User Login** stage as the final stage.
+5. Optionally, set this flow as the **Passwordless flow** on an Identification stage.
+
+When passwordless authentication is used, `context['auth_method']` is set to `auth_webauthn_pwl`.
+
+---
+
+## Consent stage
+
+Prompts the user to explicitly consent to sharing their profile data with the application they are authorizing. Typically used in **Authorization** flows.
+
+### Consent modes
+
+| Mode | Description |
+|---|---|
+| **Always require consent** | The user is prompted every time they authorize the application. |
+| **Consent given lasts indefinitely** | Once consent is granted, it is stored permanently and the prompt is skipped on subsequent authorizations (unless the granted scopes change). |
+| **Consent expires** | Consent is stored until the date specified in **Consent expires in**. After that date, the user is prompted again. |
+
+The prompt title and permission list can be customized by setting `context['consent_header']` and `context['consent_permissions']` in an Expression policy bound to the stage.
+
+```python
+# Customize the consent prompt header
+request.context["flow_plan"].context["consent_header"] = "Allow access to your profile?"
+return True
+```
+
+---
+
+## Email stage
+
+Sends a time-limited verification link to the user's email address. When the user clicks the link, the flow resumes from the point where the Email stage was executed.
+
+### Configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| **Subject** | — | Email subject line. |
+| **Template** | `email/password_reset.html` | The Django template used to render the email body. |
+| **Activation expiry** | `30` minutes | How long the verification link remains valid. |
+| **Use global settings** | `true` | When enabled, uses the SMTP connection configured in authentik's system settings. Disable to override with stage-specific connection details. |
+| **Account Recovery Max Attempts** | — | Maximum number of emails that can be sent within the cache timeout window, for rate limiting. |
+| **Account Recovery Cache Timeout** | — | Time window for counting recovery email attempts. |
+
+### Email override
+
+By default, the email is sent to `pending_user.email`. Override the recipient by setting `context['email']` before this stage runs:
+
+```python
+# Send to a different address (e.g., collected from a prompt field)
+request.context["flow_plan"].context["email"] = request.context["prompt_data"]["email"]
+return True
+```
+
+### Custom templates
+
+Email templates are Django HTML templates. The following variables are available:
+
+| Variable | Description |
+|---|---|
+| `url` | The full verification URL the user clicks. |
+| `user` | The pending user object. |
+| `expires` | The timestamp when the token expires. |
+
+<Tabs>
+  <Tab title="Docker Compose">
+    Place custom templates in the `custom-templates` directory next to your `docker-compose.yml` file. Templates appear in the stage configuration UI automatically.
+  </Tab>
+  <Tab title="Kubernetes">
+    Create a ConfigMap containing your templates and mount it into the worker pod at `/templates`.
+
+    ```yaml
+    apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: authentik-templates
+      namespace: authentik
+    data:
+      my-template.html: |
+        {% extends "email/base.html" %}
+        {% block content %}
+        <tr><td>Custom email content here.</td></tr>
+        {% endblock %}
+    ```
+  </Tab>
+</Tabs>
+
+After the email is sent, the stage sets `context['email_sent']` to `True` in the flow context.
+
+---
+
+## Prompt stage
+
+Displays an arbitrary form to the user and collects input. The collected data is stored in `context['prompt_data']` and can be consumed by downstream stages (such as User Write) and policies.
+
+### Prompt field types
+
+| Type | Description |
+|---|---|
+| **Text** | Free-text input. No client-side validation. |
+| **Text (Read only)** | Pre-filled text that the user cannot edit. |
+| **Text Area** | Multi-line free-text input. |
+| **Text Area (Read only)** | Multi-line pre-filled text that cannot be edited. |
+| **Username** | Text input validated for uniqueness against existing usernames. |
+| **Email** | Text input with client-side email format validation. |
+| **Password** | Password input (masked). Multiple Password fields in the same stage are compared and must match. |
+| **Number** | Numeric input. |
+| **Checkbox** | Boolean toggle. |
+| **Radio Button Group** | Single selection from a set of predefined options. |
+| **Dropdown** | Dropdown selection from a set of predefined options. |
+| **Date** | Date picker. |
+| **Date-time** | Date and time picker. |
+| **File** | File upload. The file is available as base64-encoded data in `prompt_data`. |
+| **Separator** | Visual separator with an optional label to group fields. |
+| **Hidden** | Hidden field. Its `initial_value` is submitted as-is; the user cannot change it. |
+| **Static** | Displays a fixed value without an input element. |
+| **authentik: Locale** | Dropdown listing all locales supported by authentik. |
+
+### Prompt field attributes
+
+| Attribute | Description |
+|---|---|
+| **field_key** | The key used to store the submitted value in `context['prompt_data']`. Use this key in downstream policies and stages: `request.context["prompt_data"]["<field_key>"]`. |
+| **label** | Label shown next to the input field. |
+| **required** | Whether the field must be filled in before the form can be submitted. |
+| **placeholder** | Placeholder text shown inside the input. Can be interpreted as a Python expression (enable **Interpret placeholder as expression**). For Radio Button Group and Dropdown, this defines the available choices. |
+| **initial_value** | Pre-filled default value. Can be interpreted as a Python expression. For Hidden fields, this is also the submitted value. |
+| **order** | Numeric index controlling field ordering within the stage. |
+
+### Validation policies
+
+Bind Expression policies to the Prompt stage to validate submitted data before the flow advances. All bound policies must pass.
+
+```python
+# Validate that two password fields match
+if request.context["prompt_data"]["password"] == request.context["prompt_data"]["password_repeat"]:
+    return True
+
+ak_message("Passwords don't match.")
+return False
+```
+
+---
+
+## User Login stage
+
+Attaches the `pending_user` from the flow context to the current HTTP session, completing the authentication process. This stage must be the final stage in every **Authentication** flow.
+
+### Configuration options
+
+| Option | Default | Description |
+|---|---|---|
+| **Session duration** | `seconds=0` (browser session) | How long the session lasts. `seconds=0` expires the session when the browser is closed. Use the format `hours=8` or `days=30` to set a fixed duration. |
+| **Stay signed in offset** | `seconds=0` (disabled) | When set above 0, shows a "Stay signed in?" prompt. If the user accepts, the session duration is extended by this offset. |
+| **Remember device** | `seconds=0` (disabled) | When set above 0, stores a cookie for the specified duration that marks this browser as a known device. |
+| **Network binding** | None | Binds the session to the user's network. Sessions that move to a different network are terminated. |
+| **GeoIP binding** | None | Binds the session to the user's GeoIP location. Sessions that move to a different location are terminated. |
+| **Terminate other sessions** | `false` | When enabled, revokes all existing sessions for the same user when a new session is created. Does not affect OAuth refresh tokens. |
+
+---
+
+## User Write stage
+
+Writes data from `context['prompt_data']` to the `pending_user`. If no pending user exists, a new user is created (unless creation is explicitly disabled).
+
+### Behavior
+
+- Data keys in `context['prompt_data']` are mapped directly to user model fields (e.g., `email`, `username`, `name`) and to `user.attributes` for any unrecognized keys.
+- If `context['groups']` is set to a list of Group objects, `pending_user` is added to those groups.
+- The user's path can be set via `context['user_path']`. If not set, falls back to the value configured on the stage, then to the default `users` path.
+- The user type can be set via `context['user_type']`. Must be one of `internal`, `external`, or `service_account`.
+
+### User creation modes
+
+| Mode | Description |
+|---|---|
+| **Default** | Creates a new user if none is pending; updates the existing user otherwise. |
+| **Always create** | Always creates a new user, even if a pending user already exists in the context. |
+| **Never create** | Never creates a new user. The stage fails if no pending user exists. |
+
+### Dynamic group assignment
+
+```python
+# In an Expression policy bound before User Write runs
+from authentik.core.models import Group
+group, _ = Group.objects.get_or_create(name="new-members")
+# Must be a list of Group objects, not strings
+request.context["flow_plan"].context["groups"] = [group]
+return True
+```
+
+---
+
+## User Logout stage
+
+Ends the current session and triggers Single Logout for all applications connected to the session. Used as the final stage in **Invalidation** flows.
+
+This stage takes no configuration options.
+
+---
+
+## User Delete stage
+
+Permanently deletes the `pending_user`. Used as the final stage in **Unenrollment** flows.
+
+<Warning>
+  This action is irreversible. Bind verification stages (email confirmation, prompt acknowledgment) before this stage in the flow to prevent accidental deletions.
+</Warning>
+
+---
+
+## Deny stage
+
+Immediately terminates the flow and denies access. Use this stage to conditionally block access based on policy evaluation.
+
+<Warning>
+  For the Deny stage to work conditionally, the stage binding must have **Evaluate when flow is planned** disabled and **Re-evaluate policies** enabled. Otherwise, the stage is always included in the plan.
+</Warning>
+
+---
+
+## Invitation stage
+
+Allows invitation-based enrollment. When a user visits the flow with a valid `?itoken=<token>` query parameter, the invitation is consumed and the flow continues with any preset data from the invitation.
+
+| Option | Default | Description |
+|---|---|---|
+| **Continue flow without invitation** | `false` | When enabled, the flow proceeds even if no invitation token is present. |
+
+To check within a policy whether an invitation was used:
+
+```python
+return request.context.get("invitation_in_effect", False)
+```
+
+---
+
+## Captcha stage
+
+Adds a CAPTCHA challenge using reCAPTCHA, hCaptcha, or Cloudflare Turnstile.
+
+### Supported providers
+
+<AccordionGroup>
+  <Accordion title="Google reCAPTCHA">
+    | Option | Value |
+    |---|---|
+    | **JS URL** | `https://www.recaptcha.net/recaptcha/api.js` |
+    | **API URL** | `https://www.recaptcha.net/recaptcha/api/siteverify` |
+    | **Interactive** | Enabled for reCAPTCHA v3 |
+    | **Score minimum** | `0.5` |
+    | **Score maximum** | `1` |
+  </Accordion>
+
+  <Accordion title="hCaptcha">
+    | Option | Value |
+    |---|---|
+    | **JS URL** | `https://js.hcaptcha.com/1/api.js` |
+    | **API URL** | `https://api.hcaptcha.com/siteverify` |
+    | **Interactive** | Enabled |
+    | **Score minimum** | `0` (Enterprise only) |
+    | **Score maximum** | `0.5` (Enterprise only) |
+  </Accordion>
+
+  <Accordion title="Cloudflare Turnstile">
+    | Option | Value |
+    |---|---|
+    | **JS URL** | `https://challenges.cloudflare.com/turnstile/v0/api.js` |
+    | **API URL** | `https://challenges.cloudflare.com/turnstile/v0/siteverify` |
+    | **Interactive** | Enabled for Invisible or Managed widget types |
+    | Score thresholds | Not applicable |
+  </Accordion>
+</AccordionGroup>
+
+When **Error on invalid score** is disabled on the stage, the CAPTCHA result is stored in `context['captcha']` with `response` (the raw provider response) and `stage` (a reference to the stage) keys, allowing downstream policies to inspect the score.
+
+---
+
+## Source stage
+
+Redirects the user to authenticate via an external source (OAuth, SAML, LDAP, etc.) mid-flow, then returns to continue the flow. Used to insert an SSO step into an existing flow without redirecting the user away from the flow entirely.
+
+---
+
+## Redirect stage
+
+Redirects the user to a different flow or an external URL.
+
+- **Flow mode**: redirects to another flow (`ak-flow://<slug>`). Sets `context['is_redirected']` in the target flow.
+- **Static mode**: redirects to a fixed external URL.
+
+The redirect target can be set dynamically by writing `context['redirect_stage_target']` in an Expression policy before the stage runs.
+
+---
+
+## Mutual TLS (mTLS) stage
+
+Authenticates the user using a client TLS certificate presented by the browser. After enrollment, the certificate data is stored in `context['certificate']` with fields: `serial_number`, `subject`, `issuer`, `fingerprint_sha256`, `fingerprint_sha1`, and `raw`.

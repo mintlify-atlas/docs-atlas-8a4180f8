@@ -1,0 +1,246 @@
+---
+title: RADIUS and SCIM providers
+description: Overview of the RADIUS provider for network device authentication and the SCIM provider for cross-domain user and group provisioning.
+---
+
+## RADIUS provider
+
+The RADIUS provider enables authentication for applications and network devices that only support the [RADIUS protocol](https://datatracker.ietf.org/doc/html/rfc2865) — such as VPNs, Wi-Fi controllers, network switches, and other infrastructure that predates modern identity protocols.
+
+<Note>
+The RADIUS provider requires the deployment of a [RADIUS outpost](/admin/outposts).
+</Note>
+
+### When to use RADIUS
+
+- Network access control (VPN, Wi-Fi, 802.1X)
+- Legacy applications that only support RADIUS authentication
+- Infrastructure devices (switches, routers) that require RADIUS for management access
+
+RADIUS in authentik currently supports **authentication requests only**. Authorization and accounting are not supported.
+
+### Protocol support
+
+The RADIUS provider supports two authentication protocols:
+
+- **PAP** (Password Authentication Protocol) — for password-based authentication
+- **EAP-TLS** — for certificate-based authentication (Enterprise feature, available from authentik 2025.10)
+
+<Warning>
+Only PAP is supported for password-based authentication. CHAP, MS-CHAP, and other hashing-based protocols require reversible password storage, which authentik does not support for security reasons.
+</Warning>
+
+### Authentication flow
+
+Authentication uses the same flow system as web-based logins, which means you can reuse existing policies, stages, and flows. The following stages are supported by RADIUS:
+
+- Identification stage
+- Password stage
+- Authenticator validation stage (DUO, TOTP, and static authenticators; SMS not supported)
+- User Login stage
+- User Logout stage
+- Deny stage
+- Mutual TLS stage (for EAP-TLS)
+
+For code-based MFA, append the authenticator code to the password with a semicolon separator:
+
+```
+mypassword;123456
+```
+
+### EAP-TLS (Enterprise)
+
+EAP-TLS uses client certificates for authentication instead of passwords, providing stronger security for enterprise environments.
+
+<Steps>
+  <Step title="Prepare a certificate authority">
+    Ensure a private CA is configured in authentik under **System > Certificates**. Do not use a publicly trusted CA — any certificate signed by a public CA could be used to authenticate.
+  </Step>
+  <Step title="Create a Mutual TLS stage">
+    Navigate to **Flows and Stages > Stages**, create a **Mutual TLS** stage, and configure it to use your CA's certificate.
+  </Step>
+  <Step title="Create an authentication flow">
+    Create an authentication flow with the Mutual TLS stage as its first stage.
+  </Step>
+  <Step title="Configure the RADIUS provider">
+    Select the authentication flow and a server certificate in the RADIUS provider settings.
+  </Step>
+</Steps>
+
+### RADIUS attribute mappings
+
+From authentik 2024.8, you can create RADIUS property mappings to add custom vendor-specific attributes to RADIUS response packets. Configure mappings under **Customization > Property Mappings** (type: RADIUS Provider Property Mapping).
+
+The mapping expression receives a `packet` object and must return it:
+
+```python
+# Add Cisco AV-Pair attribute for privilege level
+define_attribute(
+    vendor_code=9,
+    vendor_name="Cisco",
+    attribute_name="AV-Pair",
+    attribute_code=1,
+    attribute_type="string",
+)
+packet["Cisco-AV-Pair"] = "shell:priv-lvl=15"
+return packet
+```
+
+After creating the mapping, select it in the RADIUS provider's **Property Mappings** field.
+
+### Set up the RADIUS provider
+
+<Steps>
+  <Step title="Create the application and provider">
+    Navigate to **Applications > Applications** and click **Create with Provider**. Select **RADIUS** as the provider type.
+
+    Configure:
+    - **Authentication flow**: the flow used to authenticate RADIUS bind requests
+    - **Shared secret**: the pre-shared secret configured on your RADIUS client (network device)
+    - **Client networks**: restrict which client IPs can send requests to this provider
+  </Step>
+  <Step title="Deploy a RADIUS outpost">
+    Navigate to **Applications > Outposts** and click **Create**.
+
+    - **Type**: `RADIUS`
+    - **Applications**: select the RADIUS application
+
+    The outpost listens on UDP port 1812.
+  </Step>
+  <Step title="Configure the network device">
+    Point the device's RADIUS server to the outpost IP and UDP port 1812. Use the shared secret configured on the provider.
+  </Step>
+</Steps>
+
+---
+
+## SCIM provider
+
+SCIM (System for Cross-domain Identity Management) is a REST API standard for provisioning users and groups across systems. The authentik SCIM provider supports **SCIM 2.0** and pushes user and group data from authentik to downstream applications.
+
+### When to use SCIM
+
+- Provision users into SaaS applications (Slack, Salesforce, AWS Identity Center, etc.)
+- Keep downstream directories synchronized with authentik without manual user management
+- Deactivate or delete users in downstream applications when they're removed from authentik
+- Use alongside OAuth2/OIDC or SAML to provide both SSO and user provisioning
+
+SCIM providers in authentik always function as **backchannel providers** — they run alongside a primary SSO provider (OAuth2, SAML) and handle provisioning independently.
+
+### How SCIM sync works
+
+Data is synchronized in two ways:
+
+1. **Real-time**: when a user or group is created, modified, or deleted in authentik, the change is pushed immediately to all configured SCIM providers.
+2. **Periodic**: once per hour, all SCIM providers run a full synchronization to reconcile any missed changes.
+
+The sync process runs in the authentik worker. To handle large directories efficiently, tasks are distributed in batches of 100 users and groups across available workers.
+
+### Set up the SCIM provider
+
+<Steps>
+  <Step title="Create the primary SSO provider and application">
+    Follow the standard flow to create your application and its SSO provider (OAuth2, SAML, etc.).
+  </Step>
+  <Step title="Create the SCIM backchannel provider">
+    Navigate to **Applications > Providers** and click **Create**. Select **SCIM Provider**.
+
+    Configure:
+    - **URL**: the SCIM base URL from the application (usually ends in `/v2`)
+    - **Authentication Mode**: `Token` (static) or `OAuth` (dynamic, Enterprise)
+    - **Token**: the API token provided by the application (for static token mode)
+    - **Compatibility Mode**: select if the application requires special handling (see below)
+  </Step>
+  <Step title="Attach to the application">
+    Edit the existing application. In the **Backchannel Providers** field, click **+** and select the SCIM provider, then click **Update**.
+  </Step>
+</Steps>
+
+### Authentication modes
+
+<Tabs>
+  <Tab title="Static token (default)">
+    The token provided by the application is sent as a Bearer token with every outgoing SCIM request. This is the simplest configuration and works with most applications.
+
+    Configure the **Token** field with the value provided by your application.
+  </Tab>
+  <Tab title="OAuth token (Enterprise)">
+    Available from authentik 2025.10. Short-lived tokens are dynamically obtained via an OAuth flow and used for each SCIM request. This provides improved security and auditability over static tokens.
+
+    Requires an OAuth source configured under **Directory > Federation & Social login**.
+
+    Additional token request parameters can be configured, for example:
+
+    - `grant_type: client_credentials`
+    - `grant_type: urn:ietf:params:oauth:grant-type:token-exchange`
+  </Tab>
+</Tabs>
+
+### Configuration reference
+
+<ParamField path="url" type="string" required>
+  SCIM base URL for the application's SCIM endpoint. Typically ends in `/v2`. authentik appends resource paths like `/Users` and `/Groups` to this base URL.
+</ParamField>
+
+<ParamField path="token" type="string">
+  Static authentication token provided by the application. Sent as `Authorization: Bearer <token>` with each request.
+</ParamField>
+
+<ParamField path="compatibility_mode" type="string" default="default">
+  Application-specific compatibility adjustments:
+  - `default` — standard SCIM 2.0
+  - `aws` — disables PATCH operations for AWS Identity Center
+  - `slack` — enables filtering support for Slack's SCIM implementation
+  - `salesforce` — uses the non-standard `/ServiceProviderConfigs` endpoint
+  - `vcenter` — skips the `ServiceProviderConfig` endpoint (not implemented in VMware vCenter)
+</ParamField>
+
+### User and group filtering
+
+<ParamField path="exclude_service_accounts" type="boolean" default="true">
+  Service accounts are excluded from synchronization by default. Disable this to include them.
+</ParamField>
+
+<ParamField path="filter_group" type="Group">
+  When a group is selected, only users who are members of that group are synchronized. Changing this selection does not remove previously synced users.
+</ParamField>
+
+<ParamField path="group_filter" type="list">
+  When groups are selected, only those specific groups are synchronized. Without any group filters, all groups are synced. Changing filters does not remove previously synced groups.
+</ParamField>
+
+### SCIM attribute mapping
+
+Attribute mapping is done via SCIM property mappings (**Customization > Property Mappings**, type: SCIM Provider Property Mapping). The default mappings cover standard fields and work for most applications.
+
+All selected mappings are applied in alphabetical order by name and deep-merged into the final user or group payload. The merged result is validated against the SCIM schema before sync.
+
+#### Skip specific objects
+
+To exclude a user or group from synchronization, raise `SkipObject` in a mapping expression:
+
+```python
+# Skip users without a department attribute
+if not request.user.attributes.get("department"):
+    raise SkipObject
+```
+
+### Using SCIM with OAuth2/OIDC
+
+By default, the SCIM `externalId` matches the OAuth2 `sub` claim when using the **Hashed User ID** subject mode. This allows applications to link provisioned SCIM users with users authenticating via SSO without additional configuration.
+
+If you change the OAuth2 subject mode, you may need to customize the SCIM mappings to maintain the link.
+
+### Using SCIM with SAML
+
+The SAML NameID policy `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent` generates the same identifier as the default SCIM `externalId`. Applications using persistent NameID can link SSO sessions to provisioned SCIM users automatically.
+
+### Supported SCIM features
+
+authentik evaluates the application's [`ServiceProviderConfig`](https://datatracker.ietf.org/doc/html/rfc7644#section-4) endpoint (cached for one hour) to discover supported features and adjust its behavior accordingly:
+
+| Feature | Behavior when supported |
+|---|---|
+| Filtering | authentik uses SCIM filter queries to match existing users/groups before creating new ones |
+| Bulk | authentik batches operations up to the server's `maxOperations` limit |
+| PATCH updates | authentik uses PATCH to add/remove group members; PUT for all other updates |

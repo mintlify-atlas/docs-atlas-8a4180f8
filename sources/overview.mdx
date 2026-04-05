@@ -1,0 +1,157 @@
+---
+title: Sources
+description: Connect authentik to external user directories or identity providers. Sources import users and groups, enable social login, and synchronize directory changes on a schedule.
+---
+
+Sources connect authentik to external systems — LDAP directories, identity providers, and social login platforms. Depending on the source type, authentik can import users and groups on a schedule, authenticate users against the external system, or both.
+
+## What sources do
+
+When a source is connected, authentik can:
+
+- **Import users and groups** from a directory (LDAP, SCIM) and keep them synchronized.
+- **Authenticate users** against an external identity provider (OAuth 2.0, SAML 2.0, Kerberos).
+- **Create user accounts automatically** when a user logs in via social login for the first time (enrollment).
+- **Link existing users** to an external identity without creating a duplicate account (user matching).
+
+## Source types
+
+<CardGroup cols={2}>
+  <Card title="LDAP" icon="server" href="/sources/directory-sync">
+    Import users and groups from any LDAP v3-compatible directory, including Active Directory and FreeIPA.
+  </Card>
+  <Card title="SCIM" icon="arrows-rotate" href="/sources/directory-sync">
+    Receive push-based provisioning from SCIM-enabled systems such as Okta, Entra ID, and Google Workspace.
+  </Card>
+  <Card title="OAuth / Social login" icon="key" href="/sources/social-logins">
+    Federate authentication with GitHub, Google, Discord, Apple, and many other OAuth 2.0 providers.
+  </Card>
+  <Card title="SAML" icon="shield-check" href="/sources/social-logins">
+    Accept SAML 2.0 assertions from enterprise identity providers such as Google Workspace.
+  </Card>
+  <Card title="Kerberos" icon="ticket" href="/sources/overview">
+    Authenticate users via Kerberos tickets, typically in Active Directory environments.
+  </Card>
+</CardGroup>
+
+## Where to find sources in the Admin interface
+
+All sources are managed under **Directory** > **Federation and Social login**. Clicking **Create** shows a list of every available source type.
+
+## Add a source to the login page
+
+To display a source as a login button on the default authentication screen:
+
+<Steps>
+  <Step title="Open the default authentication flow">
+    Navigate to **Flows and Stages** > **Flows** and click **default-authentication-flow**.
+  </Step>
+  <Step title="Edit the identification stage">
+    Click the **Stage Bindings** tab, then click **Edit Stage** on the **default-authentication-identification** stage.
+  </Step>
+  <Step title="Add the source">
+    Under **Source settings**, move the source into **Selected sources**. Save the stage.
+  </Step>
+</Steps>
+
+## Bind a policy to a source
+
+You can use policies to control whether users from a specific source can access an application. Navigate to **Customization** > **Policies**, create or select a policy, and bind it to the source on the **Bindings** tab.
+
+## Property mappings
+
+Property mappings translate fields from the external source into authentik user and group properties. Every source type ships with default mappings; you can create additional mappings for custom fields.
+
+### How mappings work
+
+When a user or group object is constructed from a source, authentik:
+
+1. Starts with initial properties provided by the source.
+2. Runs each associated property mapping in order, merging the results.
+3. Verifies that required fields (at minimum `username` for users, `name` for groups) are present.
+4. Creates or updates the object. For existing objects, the `attributes` dictionary is merged rather than replaced.
+
+If a mapping raises an exception during a sync, that object is skipped. If it raises during an enrollment or authentication flow, the flow is cancelled.
+
+### Mapping expressions
+
+Mappings are Python expressions. The source-specific data is available as a variable (typically named after the source type) and you return a dictionary whose keys match [User properties](/users/overview#user-object-properties) or Group properties.
+
+```python
+# LDAP example: map displayName to the authentik name field
+return {
+    "name": ldap.get("displayName"),
+    "attributes": {
+        "department": list_flatten(ldap.get("department")),
+    },
+}
+```
+
+<Note>
+`list_flatten` is applied automatically to top-level dictionary keys, but not to values nested inside `attributes`. Call it explicitly for custom attributes that may be stored as arrays in the source.
+</Note>
+
+### Skip a specific object
+
+Raise `SkipObject` in an LDAP property mapping to prevent a specific entry from being synchronized:
+
+```python
+if ldap.get("cn") == "do-not-sync":
+    raise SkipObject
+```
+
+### Setting group membership via mappings
+
+For OAuth and SAML sources that do not have a built-in group sync mechanism, use the special `groups` key:
+
+```python
+return {
+    "groups": info.get("groups", []),
+}
+```
+
+The values in the list are used as group identifiers. authentik creates groups for each identifier if they do not already exist.
+
+### Create a custom property mapping
+
+<Steps>
+  <Step title="Open Property Mappings">
+    Navigate to **Customization** > **Property Mappings** and click **Create**.
+  </Step>
+  <Step title="Select the mapping type">
+    Choose the mapping type that matches your source (for example, **LDAP Source Property Mapping** or **OAuth Source Property Mapping**). Click **Next**.
+  </Step>
+  <Step title="Write the expression">
+    Give the mapping a descriptive name and write a Python expression that returns a dictionary of user or group properties.
+  </Step>
+  <Step title="Attach to the source">
+    Open the source configuration. Under **LDAP Attribute mapping** (or the equivalent section for your source type), add the new mapping to **User Property Mappings** or **Group Property Mappings**. Save the source.
+  </Step>
+</Steps>
+
+## How sources sync to users and groups
+
+### LDAP and SCIM sync
+
+For LDAP and SCIM sources, authentik has native mechanisms to sync both users and groups. On the source detail page, a **Sync** tab shows the last sync time and allows you to trigger a manual sync.
+
+Sync behavior is controlled by settings on the source:
+
+| Setting | Description |
+|---|---|
+| **Sync users** | Enable or disable user synchronization |
+| **Sync groups** | Enable or disable group synchronization |
+| **Delete Not Found Objects** | Delete users or groups in authentik when they no longer exist in the source |
+| **User password writeback** | Write password changes made in authentik back to the LDAP directory |
+
+### Enrollment flows (OAuth, SAML, Kerberos)
+
+For federated identity sources, new users are created through an enrollment flow when they log in for the first time. authentik attempts to match the incoming identity to an existing user before creating a new account — typically by email address.
+
+The enrollment and authentication flows used by each source are configurable on the source's settings page.
+
+### User matching
+
+When a user authenticates via a source for the first time, authentik tries to match the incoming identity to an existing user. If a match is found, the source is linked to the existing account. If no match is found, the enrollment flow runs.
+
+The default matching strategy uses the email address returned by the source. You can customize this with a policy on the enrollment flow.

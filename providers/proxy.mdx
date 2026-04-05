@@ -1,0 +1,258 @@
+---
+title: Proxy provider
+description: Protect applications that don't support SSO natively. Configure authentik's proxy provider for full proxy mode, forward auth (single application), and forward auth (domain level).
+---
+
+The proxy provider protects applications that don't support OAuth2, SAML, or other SSO protocols natively. It operates in one of three modes: full proxy, forward auth for a single application, or forward auth at the domain level.
+
+The proxy provider is built on top of the OAuth2 provider and requires a [proxy outpost](/admin/outposts) to handle connections.
+
+```mermaid
+sequenceDiagram
+    participant u as User
+    participant rp as Reverse proxy
+    participant ak as authentik outpost
+    participant s as Upstream service
+
+    u->>rp: Request
+    rp->>ak: Check authentication
+    alt Authenticated
+        ak->>rp: 200 OK
+        rp->>s: Forward request
+        s->>u: Response
+    else Not authenticated
+        ak->>rp: Redirect to login
+        rp->>u: Redirect to authentik
+    end
+```
+
+## Modes
+
+### Proxy mode
+
+The outpost acts as a full reverse proxy. Requests from users go to the outpost, which authenticates them and forwards the request to the upstream service. The upstream service is not directly accessible to users.
+
+Use proxy mode when you want authentik to fully control the connection between user and upstream.
+
+### Forward auth (single application)
+
+Your existing reverse proxy (Nginx, Traefik, Caddy, etc.) handles the actual proxying. It sends a subrequest to the authentik outpost to check authentication before forwarding the original request. Only `/outpost.goauthentik.io` paths are sent to the outpost.
+
+Use this mode to protect a single application per domain while keeping per-application access policies.
+
+### Forward auth (domain level)
+
+Similar to forward auth single application, but the check is done at the domain level rather than per-application. The external host is set to the same domain as authentik.
+
+Advantages over single application forward auth:
+- Users only need to authenticate once for all applications on the domain
+- No need to configure a separate authentik application per service
+
+Disadvantage:
+- You cannot restrict individual applications to different sets of users
+
+## Create a proxy provider
+
+<Steps>
+  <Step title="Open the wizard">
+    Navigate to **Applications > Applications** and click **Create with Provider**.
+  </Step>
+  <Step title="Configure the application">
+    Provide a name and slug, then click **Next**.
+  </Step>
+  <Step title="Select Proxy">
+    Choose **Proxy Provider** as the provider type and click **Next**.
+  </Step>
+  <Step title="Configure the provider">
+    Fill in the required fields and select the operating mode (see [Configuration reference](#configuration-reference)), then click **Submit**.
+  </Step>
+  <Step title="Create or assign an outpost">
+    Navigate to **Applications > Outposts** and ensure a proxy outpost exists with this application assigned. The outpost listens on port 9000 (HTTP) and port 9443 (HTTPS).
+  </Step>
+  <Step title="Configure your reverse proxy">
+    Point your reverse proxy to the outpost. For Nginx, set `auth_request` to `http://<outpost>:9000/outpost.goauthentik.io/auth/nginx`. For Traefik, use the `forwardAuth` middleware pointing to `http://<outpost>:9000/outpost.goauthentik.io/auth/traefik`. For Caddy, use the `forward_auth` directive pointing to the same outpost address.
+  </Step>
+</Steps>
+
+## Configuration reference
+
+<ParamField path="external_host" type="string" required>
+  The public URL of the application. In proxy mode, this is what users visit. In forward auth modes, this is the URL the reverse proxy uses to identify which application is being accessed.
+
+  This value is automatically used as the OAuth2 redirect URI (`<external_host>/outpost.goauthentik.io/callback`).
+</ParamField>
+
+<ParamField path="internal_host" type="string">
+  The upstream URL the outpost forwards requests to in **proxy mode**. Not used in forward auth modes. Example: `http://myapp.internal:8080`.
+</ParamField>
+
+<ParamField path="internal_host_ssl_validation" type="boolean" default="true">
+  Whether to validate the TLS certificate of the upstream host when using HTTPS. Disable only for internal hosts with self-signed certificates.
+</ParamField>
+
+<ParamField path="mode" type="string" default="proxy">
+  The operating mode for this provider.
+  - `proxy` — full reverse proxy; outpost handles all traffic
+  - `forward_single` — forward auth for a single application subdomain
+  - `forward_domain` — forward auth at the domain level
+</ParamField>
+
+<ParamField path="skip_path_regex" type="string">
+  A newline-separated list of regular expressions. Requests whose path (in proxy/forward single mode) or full URL (in forward domain mode) matches any expression are allowed without authentication.
+
+  Example — allow public health check:
+  ```
+  ^/healthz$
+  ^/api/public/.*
+  ```
+</ParamField>
+
+<ParamField path="intercept_header_auth" type="boolean" default="true">
+  When enabled, the outpost intercepts the `Authorization` header and authenticates requests based on its value (bearer token or basic auth).
+</ParamField>
+
+<ParamField path="basic_auth_enabled" type="boolean" default="false">
+  Send an `Authorization: Basic` header to the upstream based on authentik user attributes. Useful for upstreams that require HTTP Basic authentication but should not prompt the user for credentials.
+</ParamField>
+
+<ParamField path="basic_auth_user_attribute" type="string">
+  The user or group attribute used as the username in the Basic Auth header. Defaults to the user's email address when left empty.
+</ParamField>
+
+<ParamField path="basic_auth_password_attribute" type="string">
+  The user or group attribute used as the password in the Basic Auth header.
+</ParamField>
+
+<ParamField path="cookie_secret" type="string">
+  Auto-generated 32-character random string used to sign session cookies. Changing this value invalidates all existing sessions.
+</ParamField>
+
+<ParamField path="cookie_domain" type="string">
+  The cookie domain. Set this when using domain-level forward auth so the session cookie is shared across all subdomains. Example: `.company.com`.
+</ParamField>
+
+<ParamField path="certificate" type="CertificateKeyPair">
+  TLS certificate the outpost presents when terminating HTTPS connections.
+</ParamField>
+
+## Injected headers
+
+The proxy outpost automatically injects the following headers into every forwarded request, allowing the upstream application to identify the authenticated user:
+
+| Header | Example | Description |
+|---|---|---|
+| `X-authentik-username` | `akadmin` | Authenticated user's username |
+| `X-authentik-groups` | `admins\|users` | Pipe-separated list of groups the user belongs to |
+| `X-authentik-email` | `user@company.com` | User's email address |
+| `X-authentik-name` | `Jane Smith` | User's full name |
+| `X-authentik-uid` | `900347b8...` | Hashed user identifier |
+| `X-authentik-entitlements` | `feature-a\|feature-b` | Pipe-separated application entitlements for this user |
+| `X-authentik-meta-outpost` | `authentik Embedded Outpost` | Outpost name |
+| `X-authentik-meta-provider` | `my-app` | Provider name |
+| `X-authentik-meta-app` | `my-app` | Application slug |
+| `X-authentik-meta-version` | `goauthentik.io/outpost/1.2.3` | Outpost version |
+
+In proxy mode, the outpost also sets `X-Forwarded-Host` to the original `Host` header from the client, since the outpost rewrites `Host` to match the upstream.
+
+## Custom headers
+
+### Via user or group attributes
+
+Set static custom headers by adding an `additionalHeaders` attribute to a user or group:
+
+```yaml
+additionalHeaders:
+    X-My-Custom-Header: my-value
+    X-Cost-Center: engineering
+```
+
+Users in the group inherit the group's headers. User-level attributes override group-level attributes.
+
+### Via scope mappings
+
+For dynamic header values, create a scope mapping (**Customization > Property Mappings**, type: Scope Mapping) and add it to the proxy provider:
+
+```python
+return {
+    "ak_proxy": {
+        "user_attributes": {
+            "additionalHeaders": {
+                "X-App-User": request.user.username,
+                "X-User-Department": request.user.attributes.get("department", ""),
+            }
+        }
+    }
+}
+```
+
+## Dynamic backend selection
+
+You can override the upstream backend per user using a scope mapping:
+
+```python
+return {
+    "ak_proxy": {
+        "backend_override": f"http://tenant-{request.user.attributes.get('tenant')}.internal:8080"
+    }
+}
+```
+
+Add this mapping to the proxy provider. The expression is evaluated when the user logs into the application.
+
+## Dynamic host header
+
+By default the proxy sends the forwarded host header from the client. To override it dynamically, create a scope mapping:
+
+```python
+return {
+    "ak_proxy": {
+        "host_header": "my-internal-host"
+    }
+}
+```
+
+To set the host header to match the **Internal host** value:
+
+```python
+from urllib.parse import urlparse
+parsed_url = urlparse(provider.proxyprovider.internal_host)
+return {
+    "ak_proxy": {
+        "host_header": parsed_url.netloc
+    }
+}
+```
+
+## Logout
+
+**Single application mode**: navigate to `https://app.domain.com/outpost.goauthentik.io/sign_out`
+
+**Domain level mode**: navigate to `https://auth.domain.com/outpost.goauthentik.io/sign_out`
+
+From authentik 2023.2, logging out of a provider invalidates all of the user's sessions within that outpost.
+
+## Unauthenticated paths
+
+To allow certain paths without authentication, add regular expressions to **Unauthenticated URLs** on the provider. Each line is a separate pattern.
+
+In proxy and forward auth (single application) modes, patterns are matched against the **request path**:
+
+```text
+^/public/
+^/healthz$
+^/api/webhook/.*
+```
+
+In forward auth (domain level) mode, patterns are matched against the **full URL**:
+
+```text
+^https://app\.company\.com/public/
+```
+
+## Troubleshooting
+
+To get detailed error information, search the authentik server container logs for the `client_id` of the proxy provider. The `client_id` is visible on the provider's **Authentication** tab.
+
+```shell
+docker logs authentik-server 2>&1 | grep "<client_id>"
+```

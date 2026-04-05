@@ -1,0 +1,87 @@
+---
+title: Introduction
+description: What authentik is, its core concepts, and when to choose it as your identity provider.
+---
+
+authentik is an open-source Identity Provider (IdP) and Single Sign-On (SSO) platform built with security as a first principle. It is designed to be self-hosted, flexible enough to fit into almost any environment, and powerful enough to replace commercial IdPs like Okta, Auth0, Entra ID, and Ping Identity.
+
+authentik supports all major authentication and federation protocols — OAuth2/OIDC, SAML, LDAP, RADIUS, and SCIM — so you can integrate it with applications without re-architecting your existing stack.
+
+## Core concepts
+
+Understanding authentik's building blocks helps you configure it correctly and get the most out of it.
+
+<CardGroup cols={2}>
+  <Card title="Providers" icon="plug">
+    A provider configures the protocol between authentik and an application. Each application requires exactly one provider. Supported types include OAuth2/OIDC, SAML, LDAP, RADIUS, Proxy, and SCIM.
+  </Card>
+  <Card title="Flows" icon="arrow-right-arrow-left">
+    A flow is an ordered sequence of stages that defines a complete authentication or enrollment process — for example, login, password reset, or MFA enrollment.
+  </Card>
+  <Card title="Stages" icon="list-ol">
+    A stage is a single step in a flow: collecting a username, verifying a password, prompting for TOTP, or logging the user in. Stages are reusable across flows.
+  </Card>
+  <Card title="Policies" icon="shield-check">
+    Policies are rules evaluated at runtime to control access to applications, flows, and stages. They can inspect user attributes, group membership, IP addresses, and more.
+  </Card>
+  <Card title="Outposts" icon="server">
+    An outpost is a standalone authentik component deployed separately from the core server. Outposts handle traffic for LDAP, Proxy, RADIUS, and RAC providers and can run in Docker or Kubernetes.
+  </Card>
+  <Card title="Sources" icon="database">
+    A source is an external identity store — such as an LDAP directory, a social login provider (Google, GitHub), or a SAML IdP — from which authentik can import and federate users.
+  </Card>
+</CardGroup>
+
+### How these pieces fit together
+
+An **application** in authentik represents the service a user wants to access. Every application is paired with a **provider** that implements the protocol the application uses. When a user tries to access the application, authentik executes the **flow** associated with the provider's authorization request. The flow runs through its **stages** one by one, and **policies** can be attached to any stage or flow to conditionally allow, deny, or redirect the request. If the provider type requires it (LDAP, Proxy, RADIUS, RAC), an **outpost** sits in front of the application to handle the protocol translation.
+
+```
+User request
+    └─► Application
+            └─► Provider (OAuth2, SAML, LDAP, ...)
+                    └─► Flow
+                            ├─► Stage 1: Identification
+                            ├─► Stage 2: Password  ◄── Policy: require MFA for admins
+                            ├─► Stage 3: MFA
+                            └─► Stage 4: Login
+```
+
+### Interfaces
+
+authentik provides three browser interfaces:
+
+- **Flow interface** — the end-user-facing login, enrollment, and password-reset pages rendered when a flow executes.
+- **User interface** — a portal showing all applications a user has access to.
+- **Admin interface** — a full control panel for managing users, groups, applications, providers, flows, policies, certificates, events, and system configuration.
+
+## When to choose authentik
+
+| Situation | authentik is a good fit |
+|-----------|------------------------|
+| You want a self-hosted, open-source IdP with no vendor lock-in | Yes |
+| You need to support multiple protocols (OAuth2, SAML, LDAP) from a single platform | Yes |
+| You want fine-grained, policy-driven access control | Yes |
+| You are replacing a commercial IdP (Okta, Auth0, Entra ID) | Yes — Enterprise edition available |
+| You need a hosted/managed IdP with zero ops overhead | No — authentik is self-hosted |
+
+## Editions
+
+| Edition | License | Description |
+|---------|---------|-------------|
+| Open source | MIT | Fully featured, free forever, community-supported |
+| Enterprise | EE | Adds enterprise support, additional features, and an SLA — same installation process |
+
+## Next steps
+
+<CardGroup cols={3}>
+  <Card title="Docker Compose install" icon="docker" href="/install/docker-compose">
+    Recommended for small and test environments.
+  </Card>
+  <Card title="Kubernetes install" icon="chart-network" href="/install/kubernetes">
+    Recommended for production and larger-scale deployments.
+  </Card>
+  <Card title="First steps" icon="flag" href="/install/first-steps">
+    Configure authentik and add your first application after installing.
+  </Card>
+</CardGroup>

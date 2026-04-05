@@ -1,0 +1,216 @@
+---
+title: First steps
+description: Post-installation setup — set your admin password, configure email, and add your first application and user.
+---
+
+This guide assumes you have already installed authentik — via [Docker Compose](/install/docker-compose) or [Kubernetes](/install/kubernetes) — and that the `server`, `worker`, and `postgresql` services are running.
+
+## 1. Set the admin password
+
+Open your browser and navigate to the initial setup flow:
+
+```
+http://<your-host>:9000/if/flow/initial-setup/
+```
+
+<Note>
+The URL must include the trailing slash `/`. Without it, you will receive a `Not Found` error.
+</Note>
+
+You will be prompted to create a password for the built-in `akadmin` administrator account. Choose a strong password and save it somewhere secure.
+
+After submitting, you are redirected to the authentik User interface.
+
+## 2. Log in to the Admin interface
+
+Click the user icon in the top-right corner of the User interface and select **Admin interface**, or navigate directly to:
+
+```
+http://<your-host>:9000/if/admin/
+```
+
+The Admin interface dashboard shows:
+
+- System status (server and worker health)
+- Recent login and authentication events
+- Application usage summary
+
+## 3. Verify email configuration
+
+If you configured email during installation, verify that it is working correctly.
+
+<Steps>
+
+<Step title="Open System Settings">
+In the Admin interface, navigate to **System** > **Settings**.
+</Step>
+
+<Step title="Check global email settings">
+Under the **Email** section, confirm the host, port, and from address match your SMTP configuration. You can test the connection by sending a test email from this page.
+</Step>
+
+</Steps>
+
+If you have not yet configured email, add the following environment variables and restart authentik:
+
+<CodeGroup>
+
+```bash Docker Compose (.env file)
+AUTHENTIK_EMAIL__HOST=smtp.example.com
+AUTHENTIK_EMAIL__PORT=587
+AUTHENTIK_EMAIL__USERNAME=authentik@example.com
+AUTHENTIK_EMAIL__PASSWORD=your-smtp-password
+AUTHENTIK_EMAIL__USE_TLS=true
+AUTHENTIK_EMAIL__FROM=authentik@example.com
+```
+
+```yaml Kubernetes (values.yaml)
+authentik:
+    email:
+        host: smtp.example.com
+        port: 587
+        username: authentik@example.com
+        password: your-smtp-password
+        use_tls: true
+        from: authentik@example.com
+```
+
+</CodeGroup>
+
+## 4. Add your first application and provider
+
+Every application integrated with authentik requires a paired **provider**. The provider configures the protocol (OAuth2/OIDC, SAML, LDAP, etc.) used between authentik and the application.
+
+<Tip>
+In a production environment, create a **group** first, then create **users**, and then add the application. You can then bind the application to that group to control access. For this walkthrough, we will skip bindings and add a user after.
+</Tip>
+
+The following example uses Grafana as the application. Grafana supports OAuth2/OIDC and is straightforward to configure.
+
+<Steps>
+
+<Step title="Create the application and provider">
+
+1. In the Admin interface, navigate to **Applications** > **Applications**.
+2. Click **Create with Provider**.
+3. Fill in the **Application** settings:
+   - **Name**: `Grafana`
+   - **Policy engine mode**: `Any` (grants access if no policies are bound, or if at least one bound policy passes)
+   - **UI Settings**: optionally set a launch URL and an icon.
+
+4. Select **OAuth2/OpenID Connect** as the provider type.
+5. Fill in the **Provider** settings:
+   - **Name**: accept the auto-generated name or provide your own.
+   - **Authorization flow**: select the default `implicit` authorization flow.
+   - **Redirect URI**: add a **Strict** redirect URI: `https://grafana.example.com/login/generic_oauth`
+   - **Logout URI**: `https://grafana.example.com/logout`
+   - **Logout Method**: `Front-channel`
+   - **Signing key**: select `authentik Self-signed Certificate` if you do not have a specific key.
+
+6. Note the **Client ID**, **Client Secret**, and **Slug** values displayed after creation — you will need them to configure Grafana.
+
+7. Click **Submit**.
+
+</Step>
+
+<Step title="Configure Grafana">
+
+In the Grafana Docker Compose file, add these environment variables. Replace `authentik.example.com` with your authentik hostname and substitute the Client ID, Client Secret, and Slug from the previous step:
+
+```yaml
+environment:
+    GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+    GF_AUTH_GENERIC_OAUTH_NAME: "authentik"
+    GF_AUTH_GENERIC_OAUTH_CLIENT_ID: "<Client ID>"
+    GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET: "<Client Secret>"
+    GF_AUTH_GENERIC_OAUTH_SCOPES: "openid profile email"
+    GF_AUTH_GENERIC_OAUTH_AUTH_URL: "https://authentik.example.com/application/o/authorize/"
+    GF_AUTH_GENERIC_OAUTH_TOKEN_URL: "https://authentik.example.com/application/o/token/"
+    GF_AUTH_GENERIC_OAUTH_API_URL: "https://authentik.example.com/application/o/userinfo/"
+    GF_AUTH_SIGNOUT_REDIRECT_URL: "https://authentik.example.com/application/o/<application_slug>/end-session/"
+    # Optional: bypass Grafana's own login page
+    GF_AUTH_OAUTH_AUTO_LOGIN: "true"
+    # Optional: map authentik groups to Grafana roles
+    GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: "contains(groups[*], 'Grafana Admins') && 'Admin' || contains(groups[*], 'Grafana Editors') && 'Editor' || 'Viewer'"
+    GF_SERVER_ROOT_URL: "https://grafana.example.com"
+```
+
+Restart Grafana, then log out and use **Sign in with authentik** to confirm the integration works.
+
+</Step>
+
+</Steps>
+
+## 5. Add your first user
+
+<Steps>
+
+<Step title="Navigate to Users">
+In the Admin interface, navigate to **Directory** > **Users** and click **New User**.
+</Step>
+
+<Step title="Fill in the required fields">
+
+| Field | Description |
+|-------|-------------|
+| **Username** | Must be unique across all users. |
+| **Path** | Organizational path (defaults to `users`). Paths are for organization only and do not affect access. |
+
+Optional fields include **Name** (display name), **Email**, and **Is active**. Email is required for integrations that send notifications or use email-based MFA.
+
+</Step>
+
+<Step title="Create the user">
+Click **Create**. The new user appears in the **Directory** > **Users** list.
+</Step>
+
+</Steps>
+
+## 6. What's next
+
+<CardGroup cols={2}>
+  <Card title="Assign the user to groups and roles" icon="users">
+    Navigate to **Directory** > **Groups** to organize users and control access to applications.
+  </Card>
+  <Card title="Configure an external source" icon="database">
+    Connect an LDAP directory, Active Directory, or social login provider under **Directory** > **Federation and Social login**.
+  </Card>
+  <Card title="Create a binding" icon="link">
+    Bind applications to specific users or groups under **Applications** > **Applications** to control who can access what.
+  </Card>
+  <Card title="Set up MFA" icon="shield">
+    Add a TOTP or WebAuthn stage to your authentication flow under **Flows and Stages** > **Stages**.
+  </Card>
+  <Card title="Browse integrations" icon="grid-2">
+    authentik has integration guides for over 180 applications at [integrations.goauthentik.io](https://integrations.goauthentik.io).
+  </Card>
+  <Card title="Review upgrade guidance" icon="arrow-up">
+    When you are ready to upgrade, read the relevant [Release Notes](https://docs.goauthentik.io/docs/releases) before running the upgrade.
+  </Card>
+</CardGroup>
+
+## Troubleshooting
+
+### The initial setup URL returns "Not Found"
+
+Ensure the URL ends with a trailing `/`. Also verify all three services are healthy:
+
+<CodeGroup>
+
+```bash Docker Compose
+docker compose ps
+```
+
+```bash Kubernetes
+kubectl get pods
+```
+
+</CodeGroup>
+
+### The `akadmin` password was set but the user cannot log in
+
+Check the Admin interface under **Events** > **Logs** for authentication failure details. Common causes include incorrect password input or a flow misconfiguration.
+
+### The `:latest` tag is deprecated
+
+The `:latest` container image tag was frozen at the 2025.2 release and will not receive updates. Always use a specific version tag such as `:2025.12` in your `compose.yml` or `values.yaml`.

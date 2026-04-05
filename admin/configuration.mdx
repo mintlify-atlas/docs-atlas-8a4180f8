@@ -1,0 +1,206 @@
+---
+title: "Configuration"
+description: "System settings you manage through the authentik Admin interface — including user self-service options, event retention, impersonation, background tasks, and data exports."
+---
+
+authentik has two layers of configuration:
+
+1. **Environment / file-based configuration** — Set before startup in environment variables or a configuration file. These control infrastructure concerns like the database URL, secret key, and email server credentials.
+2. **Admin UI configuration** — Adjusted at runtime through the Admin interface or API. These are documented on this page.
+
+The settings on this page are found under **System > Settings** in the Admin interface unless otherwise noted.
+
+## System settings
+
+### User self-service
+
+These settings control what users can change about their own accounts.
+
+| Setting | Default | Description |
+|---|---|---|
+| **Allow users to change name** | `true` | When enabled, users can update their display name from the user settings page. |
+| **Allow users to change email** | `false` | When enabled, users can update their own email address. |
+| **Allow users to change username** | `false` | When enabled, users can update their own username. |
+
+### Avatars
+
+Controls how authentik displays user avatars throughout the interface.
+
+**Default:** `gravatar,initials`
+
+You can set multiple sources separated by commas. authentik tries each in order and falls back to the next if no avatar is found.
+
+| Value | Description |
+|---|---|
+| `none` | Disables per-user avatars and shows a 1×1 transparent pixel. |
+| `gravatar` | Fetches an avatar from Gravatar using the user's email address. |
+| `initials` | Generates an avatar from the user's initials. |
+| Any URL | Uses a remote image. Supports placeholders: `%(username)s`, `%(mail_hash)s` (email MD5), `%(upn)s`. |
+| Attribute path | For example `attributes.something.avatar`. Can be combined with the file field to let users upload custom avatars. |
+
+### Event retention
+
+Configures how long event records are kept in authentik's database.
+
+**Default:** `days=365`
+
+**Format:** `days=N`, `hours=N`, or combinations like `days=30;hours=12`.
+
+<Note>
+  Changing the retention period only affects events created after the change. Existing events retain their original expiry timestamps.
+</Note>
+
+When forwarding events to an external SIEM or log aggregator, you can reduce this value to `days=1` to keep the database small. Every event creation is logged at the `info` level — forward your container log output to the external system.
+
+### Reputation limits
+
+authentik's reputation system scores IP addresses and usernames based on failed authentication attempts. These settings control the bounds of that score.
+
+| Setting | Default | Description |
+|---|---|---|
+| **Reputation: lower limit** | `-5` | The minimum reputation score an IP or username can reach. |
+| **Reputation: upper limit** | `5` | The maximum reputation score an IP or username can reach. |
+
+Reputation scores are used by the **Reputation policy** to block or challenge users and IPs that have repeatedly failed authentication.
+
+### Footer links
+
+Adds linked text to the bottom of all flow pages (login, enrollment, etc.). You can use this to display legal links, support contacts, or informational text.
+
+Each entry has a **Name** (link label) and a **URL** (limited to web and email addresses). If the name is left blank, the URL is displayed as the label.
+
+<Note>
+  Footer links are a global setting that applies to all flow pages rendered by the Flow Executor. They are not scoped to individual brands.
+</Note>
+
+### GDPR compliance
+
+**Default:** `true`
+
+When enabled, all events caused by a user are automatically deleted when that user's account is deleted. Disable this only if your legal obligations require retaining event records independently of user deletion.
+
+### Impersonation
+
+**Default:** `true`
+
+Controls whether administrators can impersonate other users. When enabled, an administrator can log in as any user to troubleshoot issues from the user's perspective. The impersonation session is recorded in the event log.
+
+**Require reason for impersonation** — When enabled (default: `true`), administrators must enter a justification before starting an impersonation session. The reason is recorded in the `impersonation_started` event.
+
+To disable impersonation entirely across the instance, toggle **Impersonation** to off.
+
+### Token defaults
+
+| Setting | Default | Description |
+|---|---|---|
+| **Default token duration** | `minutes=30` | Expiry duration for generated tokens (e.g. API tokens, magic links). |
+| **Default token length** | `60` | Character length of generated token values. |
+
+## Background tasks
+
+authentik uses background tasks for operations that run independently of user requests. These include:
+
+- Managing and refreshing outpost deployments
+- Sending notifications when events are created
+- Running blueprint imports
+- Synchronizing users from LDAP, SCIM, Google Workspace, and Microsoft Entra sources
+- Sending emails
+- Housekeeping (cleaning up expired objects, checking for updates)
+- Enterprise license management
+
+### Viewing tasks
+
+Navigate to **Dashboards > System Tasks** to see all background tasks and schedules.
+
+By default, the view shows only standalone tasks — those not associated with a specific object. To see all tasks including those tied to sources, providers, or other objects, deselect the **Show only standalone tasks** toggle.
+
+By default, successfully completed tasks are hidden. Deselect **Exclude successful tasks** to show them.
+
+Tasks associated with a specific object (like an LDAP source sync) are visible on that object's detail page, not on the System Tasks page.
+
+### Task statuses
+
+| Status | Meaning |
+|---|---|
+| **Successful** | Task completed with no errors. No action needed. |
+| **Warning** | Task completed but emitted a warning. Expand the task to read the logs. |
+| **Error** | Task failed. Expand the task to read the logs and error details. |
+| **Waiting to run** | Task is queued; no worker has picked it up yet. |
+| **Consumed** | A worker has picked up the task. |
+| **Pre-processing** | Task is being prepared to run. |
+| **Running** | Task is currently executing. |
+| **Post-processing** | Task has finished and is being cleaned up. |
+
+### Schedules
+
+Some tasks run on a schedule. Schedules are displayed alongside tasks and show the next scheduled run time.
+
+<Note>
+  If the **Next run** time appears to be in the past, this is normal. The scheduler dispatches the task the next time it checks — by default every 60 seconds.
+</Note>
+
+To change a schedule interval, click the **Edit** icon on the schedule and update the cron expression (Unix cron format).
+
+<Warning>
+  Only modify schedule intervals for synchronization tasks. Changing intervals for other system schedules (like housekeeping) can cause unexpected behavior.
+</Warning>
+
+Schedules can be **paused** to prevent new task runs. Paused schedules can still be triggered manually. When you un-pause a schedule, it runs immediately.
+
+### Restarting failed tasks
+
+When a task fails due to an unhandled exception, authentik retries it automatically up to the configured maximum retry count.
+
+To manually restart a task, click the **Retry** arrow next to it. The task is queued again and picked up by a worker.
+
+<Tip>
+  For tasks created from a schedule (like LDAP sync), trigger the schedule manually using the **Run** arrow rather than retrying an individual task.
+</Tip>
+
+## Data exports (Enterprise)
+
+authentik Enterprise allows you to export user and event data as CSV files for backup, compliance, or analysis.
+
+Exports are generated as background tasks. When an export completes, you receive a notification in the UI.
+
+**To export events:**
+
+<Steps>
+  <Step title="Apply filters">
+    Navigate to **Events > Logs** and apply any search filters or ordering. The export reflects these settings.
+  </Step>
+  <Step title="Request the export">
+    Click **Export** above the event list and confirm the parameters.
+  </Step>
+  <Step title="Download">
+    Wait for the notification that the export is ready, then click **Download** in the notification.
+  </Step>
+</Steps>
+
+**To export users:** Navigate to **Directory > Users**, apply any filters, and use the **Export** option.
+
+### Managing past exports
+
+Navigate to **Events > Data Exports** to view, download, or delete past exports. The page shows the query used for each export, the data type, and which user requested it.
+
+### Permissions required
+
+Creating or viewing a data export requires:
+- **View permission** on the object type being exported (events or users).
+- The corresponding **data export permission**.
+
+## Email configuration
+
+authentik uses a global email configuration for all system-generated emails, including notifications, password reset links, and enrollment invitations.
+
+Email settings are configured during installation via environment variables (see your deployment's setup guide). The email configuration is used automatically by:
+
+- The `default-email-transport` notification transport
+- Email stages in flows (password reset, enrollment)
+- Data export completion notifications
+
+To test your email configuration, trigger a password reset flow for any user and verify that the email arrives.
+
+<Note>
+  If you need per-brand email customization, create a custom notification transport with a custom email template and assign it to brand-specific notification rules.
+</Note>

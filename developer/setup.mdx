@@ -1,0 +1,392 @@
+---
+title: Development environment setup
+description: Set up a local authentik development environment, run the backend and frontend, and execute tests.
+---
+
+authentik is a Django application served by Gunicorn and proxied by a lightweight Go binary that handles static files. The frontend is written in TypeScript using Lit and PatternFly. This page walks you through a complete local setup.
+
+## Prerequisites
+
+Install the following tools before proceeding. The platform-specific instructions below cover the native library dependencies that complement them.
+
+| Tool | Required version |
+|------|-----------------|
+| Python | 3.14.x |
+| [uv](https://docs.astral.sh/uv/) | Latest stable |
+| Rust | See `rust-toolchain.toml` (nightly for `rustfmt`) |
+| Go | 1.26 or later |
+| Node.js | 24 or later |
+| PostgreSQL | 16 or later |
+| Docker + Docker Compose | Latest CE / Compose v2 |
+| Make | 3 or later |
+
+<Note>
+All `make` commands must be run from the **root directory** of your cloned authentik repository unless otherwise noted.
+</Note>
+
+## Set up the environment
+
+<Steps>
+
+<Step title="Clone the repository">
+
+```bash
+git clone https://github.com/goauthentik/authentik
+cd authentik
+```
+
+</Step>
+
+<Step title="Install platform-specific dependencies">
+
+<Tabs>
+<Tab title="macOS">
+
+Install native libraries with Homebrew. Skip any you already have installed.
+
+```bash
+brew install \
+  libxmlsec1 \
+  libpq \
+  pkg-config \
+  uv \
+  postgresql \
+  node@24 \
+  golangci-lint \
+  krb5
+```
+
+</Tab>
+<Tab title="Debian / Ubuntu">
+
+```bash
+pip install uv
+sudo apt-get install -y \
+  libgss-dev \
+  krb5-config \
+  libkrb5-dev \
+  libxml2 \
+  libxslt1-dev \
+  libxmlsec1 \
+  xmlsec1 \
+  postgresql-server-dev-all \
+  postgresql
+```
+
+Install `golangci-lint` via the [official installation instructions](https://golangci-lint.run/welcome/install/#other-ci) — the package in most distro repositories is outdated.
+
+For Red Hat, SUSE, or Arch-based distributions, adjust the package names to match your package manager.
+
+</Tab>
+<Tab title="Windows">
+
+Running the full development stack on Windows is not yet officially documented. If you have experience with this setup, contributions to this page are welcome.
+
+</Tab>
+</Tabs>
+
+</Step>
+
+<Step title="Start required backing services">
+
+authentik depends on PostgreSQL, an S3-compatible object store (Zenko CloudServer), and Sentry Spotlight for error visualization. The provided Compose file starts all three:
+
+```bash
+docker compose -f scripts/compose.yml up -d
+```
+
+</Step>
+
+<Step title="Install all dependencies">
+
+Install JavaScript and Python dependencies and create an isolated Python virtual environment:
+
+```bash
+make install
+```
+
+This runs `node-install`, `docs-install`, and `core-install` in sequence. On macOS, the `Makefile` automatically sets the correct `LDFLAGS`, `CPPFLAGS`, and `PKG_CONFIG_PATH` for Homebrew-installed `libxmlsec1` and `krb5`.
+
+</Step>
+
+<Step title="Generate the development configuration">
+
+Create `local.env.yml` configured to use the local backing services:
+
+```bash
+make gen-dev-config
+```
+
+</Step>
+
+<Step title="Run database migrations">
+
+```bash
+make migrate
+```
+
+<Tip>
+To start over with a clean database at any point, run `make dev-reset`. This drops the PostgreSQL database and restores it to the post-migration state.
+</Tip>
+
+</Step>
+
+<Step title="Build the frontend">
+
+No compiled frontend bundle is included in the repository, so you must build it before the server can serve the UI:
+
+```bash
+make web-build
+```
+
+</Step>
+
+<Step title="Start the server and worker">
+
+Open two terminal tabs and run one command in each:
+
+```bash
+# Terminal 1 — HTTP server (Gunicorn + Go proxy)
+make run-server
+```
+
+```bash
+# Terminal 2 — Background task worker (Dramatiq)
+make run-worker
+```
+
+Both processes must be running for a fully functional development environment. The server reloads automatically when Python files change because `AUTHENTIK_DEBUG` defaults to `true`; the worker does not auto-reload by default (see [hot-reloading](#hot-reloading) below).
+
+</Step>
+
+<Step title="Complete the initial setup">
+
+Navigate to [http://localhost:9000/if/flow/initial-setup/](http://localhost:9000/if/flow/initial-setup/) and follow the prompts to set a password for the default **akadmin** account.
+
+authentik is then available at [http://localhost:9000](http://localhost:9000).
+
+</Step>
+
+</Steps>
+
+## Frontend-only setup
+
+If you only need to work on the UI, you can run authentik's backend from a pre-built Docker image and connect a locally-built frontend to it.
+
+<Steps>
+
+<Step title="Generate environment credentials">
+
+```bash
+echo "PG_PASS=$(openssl rand -base64 36 | tr -d '\n')" >> ./lifecycle/container/.env
+echo "AUTHENTIK_SECRET_KEY=$(openssl rand -base64 60 | tr -d '\n')" >> ./lifecycle/container/.env
+echo "AUTHENTIK_IMAGE=ghcr.io/goauthentik/dev-server" >> ./lifecycle/container/.env
+echo "AUTHENTIK_TAG=gh-next" >> ./lifecycle/container/.env
+echo "AUTHENTIK_OUTPOSTS__CONTAINER_IMAGE_BASE=ghcr.io/goauthentik/dev-%(type)s:gh-next" >> ./lifecycle/container/.env
+echo "AUTHENTIK_LOG_LEVEL=debug" >> ./lifecycle/container/.env
+echo 'GIT_BUILD_HASH="dev"' >> ./lifecycle/container/.env
+```
+
+</Step>
+
+<Step title="Create a Compose override to mount the frontend">
+
+Create `compose.override.yml` at the repository root. Docker Compose picks this file up automatically alongside `lifecycle/container/compose.yml`.
+
+```yaml compose.override.yml
+services:
+  server:
+    volumes:
+      - ./web:/web
+      - ./local.env.yml:/local.env.yml
+```
+
+</Step>
+
+<Step title="Install Node dependencies and start watch mode">
+
+```bash
+make node-install
+make web-watch
+```
+
+</Step>
+
+<Step title="Start the backend containers">
+
+```bash
+docker compose -f lifecycle/container/compose.yml up -d
+```
+
+The UI is now available at [http://localhost:9000](http://localhost:9000) and rebuilds automatically when you edit files under `web/`.
+
+</Step>
+
+</Steps>
+
+## Hot-reloading
+
+When `AUTHENTIK_DEBUG=true` (the default in the generated dev config), the server process restarts automatically on Python file changes.
+
+The worker does **not** auto-reload by default due to instabilities in the reload mechanism. To enable it:
+
+```bash
+uv run ak worker --watch
+```
+
+To watch frontend changes in real time without a full rebuild, use:
+
+```bash
+make web-watch
+```
+
+## Running tests
+
+<Tabs>
+<Tab title="Python">
+
+Run the full Python test suite and generate a local coverage report:
+
+```bash
+make test
+```
+
+This is equivalent to:
+
+```bash
+uv run coverage run manage.py test --keepdb authentik
+uv run coverage html
+uv run coverage report
+```
+
+To run a specific app's tests, pass the module path as an argument:
+
+```bash
+uv run coverage run manage.py test --keepdb authentik.providers.oauth2
+```
+
+</Tab>
+<Tab title="Go">
+
+```bash
+make go-test
+```
+
+This runs:
+
+```bash
+go test -timeout 0 -v -race -cover ./...
+```
+
+</Tab>
+<Tab title="Rust">
+
+```bash
+make rust-test
+```
+
+This runs `cargo nextest run --workspace`.
+
+</Tab>
+<Tab title="Frontend">
+
+```bash
+make web-test
+```
+
+This runs `npm run test` inside the `web/` package.
+
+</Tab>
+<Tab title="End-to-end (E2E)">
+
+Start the Selenium-based E2E services:
+
+```bash
+docker compose -f tests/e2e/compose.yml up -d
+```
+
+Access the Selenium Chrome browser at [http://localhost:7900](http://localhost:7900) with password `secret`, or connect via VNC on port `5900` (same password).
+
+<Warning>
+When using Docker Desktop, enable host networking under **Docker Settings → Resources → Network → Enable host networking**, or the E2E tests will not be able to reach the authentik server.
+</Warning>
+
+</Tab>
+</Tabs>
+
+## Debugging
+
+### Python (server and worker)
+
+authentik uses [debugpy](https://github.com/microsoft/debugpy), which implements the Debug Adapter Protocol (DAP) and is compatible with VS Code and any DAP-capable editor.
+
+Set `AUTHENTIK_DEBUGGER=true` to start the debug server on port **9901**, then attach from your editor:
+
+```bash
+AUTHENTIK_DEBUGGER=true make run-server
+```
+
+In VS Code, run **Debug: Start Debugging** to connect. Note that when a Python file is saved and Django restarts, you must manually reconnect the debug session — automatic reconnection is not supported.
+
+<Note>
+Only the first process that starts listens on port 9901. If you start both the server and the worker with `AUTHENTIK_DEBUGGER=true`, only one of them will expose the debugger.
+</Note>
+
+To debug a containerised instance, expose port 9901 and run the container as root:
+
+```yaml compose.override.yml
+services:
+  server:
+    user: root
+    healthcheck:
+      disable: true
+    environment:
+      AUTHENTIK_DEBUGGER: "true"
+      AUTHENTIK_LOG_LEVEL: "debug"
+    ports:
+      - 9901:9901
+```
+
+### Go (outposts and proxy)
+
+Outposts and the Go proxy component can be debugged with [Delve](https://github.com/go-delve/delve) using standard Go tooling.
+
+## Troubleshooting
+
+<AccordionGroup>
+
+<Accordion title="Can't log in or the authentication flow loops">
+
+Generate a recovery key for the **akadmin** account:
+
+```bash
+uv run ak create_recovery_key 10 akadmin
+```
+
+Paste the generated token directly into your browser URL, for example:
+
+```
+http://localhost:9000/recovery/use-token/<token>/
+```
+
+</Accordion>
+
+<Accordion title="SAML tests fail on macOS">
+
+The `Makefile` automatically links against Homebrew's `libxmlsec1` and `libxml2` when they are installed. If you're still seeing failures, clear the `uv` cache and reinstall:
+
+```bash
+uv cache clean
+uv sync --frozen --reinstall-package lxml --reinstall-package xmlsec \
+  --no-binary-package lxml --no-binary-package xmlsec
+```
+
+</Accordion>
+
+<Accordion title="Worker doesn't clear the initial task queue">
+
+On the very first run, the worker may take time to process the initial queue. You can increase parallelism by setting `AUTHENTIK_WORKER__THREADS` in `local.env.yml`.
+
+</Accordion>
+
+</AccordionGroup>

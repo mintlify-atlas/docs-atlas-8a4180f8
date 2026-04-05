@@ -1,0 +1,256 @@
+---
+title: SAML provider
+description: Configure authentik as a SAML 2.0 Identity Provider. Covers SP metadata import/export, signing and encryption certificates, assertions, NameID policies, and attribute mappings.
+---
+
+The SAML provider integrates authentik with Service Providers (SPs) using the SAML 2.0 protocol. It supports signed and encrypted assertions, SP metadata import and export, Single Logout, and flexible attribute mapping via property mappings.
+
+## Endpoints
+
+Replace `<slug>` with your application's slug.
+
+| Endpoint | URL |
+|---|---|
+| SSO (Redirect binding) | `/application/saml/<slug>/sso/binding/redirect/` |
+| SSO (POST binding) | `/application/saml/<slug>/sso/binding/post/` |
+| SSO (IdP-initiated) | `/application/saml/<slug>/sso/binding/init/` |
+| SLO (Redirect binding) | `/application/saml/<slug>/slo/binding/redirect/` |
+| SLO (POST binding) | `/application/saml/<slug>/slo/binding/post/` |
+| Metadata download | `/application/saml/<slug>/metadata/` |
+
+## Create a SAML provider
+
+<Tabs>
+  <Tab title="From scratch">
+    <Steps>
+      <Step title="Open the wizard">
+        Navigate to **Applications > Applications** and click **Create with Provider**.
+      </Step>
+      <Step title="Configure the application">
+        Enter the application name and settings, then click **Next**.
+      </Step>
+      <Step title="Select SAML">
+        Choose **SAML Provider** as the provider type and click **Next**.
+      </Step>
+      <Step title="Configure the provider">
+        Fill in the required fields (at minimum, the **ACS URL**) and click **Submit**.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="From SP metadata">
+    If the SP exports a SAML metadata XML file, you can import it to pre-populate the provider settings.
+
+    <Steps>
+      <Step title="Navigate to Providers">
+        Go to **Applications > Providers** and click **Create**.
+      </Step>
+      <Step title="Select metadata import">
+        Choose **SAML Provider from Metadata** as the provider type and click **Next**.
+      </Step>
+      <Step title="Upload the metadata file">
+        Provide the provider name and upload the SP metadata XML file, then click **Finish**.
+      </Step>
+      <Step title="Review and adjust">
+        Optionally edit the created provider to configure signing keys, attribute mappings, or other settings not present in the SP metadata.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Export authentik SAML metadata
+
+Many SPs require you to supply the IdP metadata XML (which contains authentik's endpoints, bindings, and signing certificate) to complete the integration.
+
+<Steps>
+  <Step title="Open the provider">
+    Navigate to **Applications > Providers** and click the SAML provider name to open its overview.
+  </Step>
+  <Step title="Download the metadata">
+    In the **Related objects** section, click **Download** under **Metadata** to save the XML file. Alternatively, open the **Metadata** tab to view and copy the XML.
+  </Step>
+  <Step title="Supply to the SP">
+    Import the downloaded metadata XML into your SP's SAML configuration.
+  </Step>
+</Steps>
+
+## Configuration reference
+
+### Core settings
+
+<ParamField path="acs_url" type="string" required>
+  **Assertion Consumer Service URL**. The SP endpoint where authentik sends the SAML response after authentication. Provided by the SP.
+</ParamField>
+
+<ParamField path="issuer" type="string" default="authentik">
+  Also known as the **EntityID**. Identifies authentik as the IdP in SAML messages. The SP uses this to validate that assertions came from the expected IdP.
+</ParamField>
+
+<ParamField path="sp_binding" type="string" default="redirect">
+  How authentik sends the SAML response back to the SP.
+  - `redirect` — HTTP Redirect binding (base64-encoded, deflated response in the URL)
+  - `post` — HTTP POST binding (base64-encoded response in a form)
+</ParamField>
+
+<ParamField path="audience" type="string">
+  Value for the `AudienceRestriction` element in the SAML assertion. When left empty, no audience restriction is added. Set this to the SP's entity ID when the SP validates audience.
+</ParamField>
+
+<ParamField path="default_relay_state" type="string">
+  Default `RelayState` value for IdP-initiated logins. Used to redirect users to a specific page in the SP after authentication.
+</ParamField>
+
+### Single Logout
+
+<ParamField path="sls_url" type="string">
+  **Single Logout Service URL**. The SP endpoint where authentik sends logout requests and responses.
+</ParamField>
+
+<ParamField path="sls_binding" type="string" default="redirect">
+  Binding used for logout messages. `redirect` or `post`.
+</ParamField>
+
+<ParamField path="logout_method" type="string" default="frontchannel_iframe">
+  How logout is performed:
+  - `frontchannel_iframe` — all logout URLs are loaded simultaneously in hidden iframes in the user's browser
+  - `frontchannel_native` — uses the active browser tab to POST and redirect through each provider
+  - `backchannel` — server-to-server logout requests, no browser interaction (requires POST SLS binding)
+</ParamField>
+
+<ParamField path="sign_logout_request" type="boolean" default="false">
+  Sign outgoing logout requests sent to the SP.
+</ParamField>
+
+<ParamField path="sign_logout_response" type="boolean" default="false">
+  Sign outgoing logout responses sent to the SP.
+</ParamField>
+
+### Assertion validity
+
+<ParamField path="assertion_valid_not_before" type="string" default="minutes=-5">
+  The assertion's `NotBefore` condition is set to `now + this value`. The negative default allows for clock skew between authentik and the SP. Format: `hours=-1;minutes=-2;seconds=-3`.
+</ParamField>
+
+<ParamField path="assertion_valid_not_on_or_after" type="string" default="minutes=5">
+  The assertion's `NotOnOrAfter` condition. Format: `hours=1;minutes=2;seconds=3`.
+</ParamField>
+
+<ParamField path="session_valid_not_on_or_after" type="string" default="minutes=86400">
+  The `SessionNotOnOrAfter` attribute in the `AuthnStatement`. Format: `hours=1;minutes=2;seconds=3`.
+</ParamField>
+
+### Signing
+
+<ParamField path="sign_assertion" type="boolean" default="true">
+  Sign the SAML assertion using the configured signing keypair.
+</ParamField>
+
+<ParamField path="sign_response" type="boolean" default="false">
+  Sign the entire SAML response envelope (in addition to or instead of the assertion).
+</ParamField>
+
+<ParamField path="signing_kp" type="CertificateKeyPair">
+  The certificate and private key authentik uses to sign outgoing SAML responses. The SP uses the corresponding public key to verify signatures. The public key is included in the authentik metadata XML.
+</ParamField>
+
+<ParamField path="signature_algorithm" type="string" default="RSA-SHA256">
+  The signing algorithm. Options: RSA-SHA1, RSA-SHA256, RSA-SHA384, RSA-SHA512, ECDSA-SHA1, ECDSA-SHA256, ECDSA-SHA384, ECDSA-SHA512, DSA-SHA1. RSA-SHA256 is recommended for most integrations.
+</ParamField>
+
+<ParamField path="digest_algorithm" type="string" default="SHA256">
+  Hash algorithm used for the signature digest. Options: SHA1, SHA256, SHA384, SHA512.
+</ParamField>
+
+### Verification and encryption
+
+<ParamField path="verification_kp" type="CertificateKeyPair">
+  Certificate used to verify the signature on incoming SAML requests from the SP. When left empty, unsigned requests are accepted.
+</ParamField>
+
+<ParamField path="encryption_kp" type="CertificateKeyPair">
+  When set, authentik encrypts SAML assertions using this certificate's public key before sending them to the SP. The SP decrypts them using the corresponding private key.
+</ParamField>
+
+## NameID
+
+The NameID uniquely identifies a user in SAML assertions. It should be stable and persistent — it is not used for authentication, only for identifying the same user across sessions.
+
+### NameID policies
+
+| Policy | Format URN | authentik behavior |
+|---|---|---|
+| Persistent | `urn:oasis:names:tc:SAML:2.0:nameid-format:persistent` | Set to a hash of the user's internal ID |
+| Transient | `urn:oasis:names:tc:SAML:2.0:nameid-format:transient` | Set based on the user's session ID |
+| Email address | `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress` | Set to the user's email address |
+| x509 Subject | `urn:oasis:names:tc:SAML:2.0:nameid-format:X509SubjectName` | Set to `distinguishedName` attribute (set by LDAP source); falls back to persistent |
+| Windows | `urn:oasis:names:tc:SAML:2.0:nameid-format:WindowsDomainQualifiedName` | Set to UPN attribute; falls back to persistent |
+
+<Warning>
+Avoid using email as the NameID if users can change their email address. A changed NameID may break SSO by creating a new user identity in the SP.
+</Warning>
+
+<ParamField path="name_id_mapping" type="SAMLPropertyMapping">
+  When set, the NameID value is generated by evaluating this property mapping. When left empty, the NameID policy from the incoming SP request is respected.
+</ParamField>
+
+<ParamField path="default_name_id_policy" type="string" default="unspecified">
+  Fallback NameID policy for IdP-initiated logins or when the SP doesn't specify one.
+</ParamField>
+
+## AuthnContextClassRef
+
+The `AuthnContextClassRef` element in a SAML assertion describes how the user was authenticated (password, MFA, certificate, etc.). SPs may use this to enforce minimum authentication strength.
+
+<ParamField path="authn_context_class_ref_mapping" type="SAMLPropertyMapping">
+  When set, authentik evaluates this mapping to populate the `AuthnContextClassRef` value. When left empty, authentik derives the value from the authentication methods the user actually used.
+</ParamField>
+
+## SAML attribute mappings
+
+SAML attribute mappings define which user attributes are included in SAML assertions and under what attribute names. They are configured under **Customization > Property Mappings** (type: SAML Provider Property Mapping).
+
+Each mapping has:
+- **Name**: display name in the authentik admin UI
+- **SAML Attribute Name**: the attribute name sent in the assertion (can be a URN OID, schema reference, or any string)
+- **Friendly Name**: optional human-readable label
+- **Expression**: Python expression returning the attribute value
+
+### Default SAML property mappings
+
+The following mappings are added automatically when you create a new SAML provider:
+
+| Mapping name | SAML attribute name |
+|---|---|
+| authentik default SAML Mapping: Email | `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress` |
+| authentik default SAML Mapping: Groups | `http://schemas.xmlsoap.org/claims/Group` |
+| authentik default SAML Mapping: Name | `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name` |
+| authentik default SAML Mapping: UPN | `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn` |
+| authentik default SAML Mapping: User ID | `http://schemas.goauthentik.io/2021/02/saml/uid` |
+| authentik default SAML Mapping: Username | `http://schemas.goauthentik.io/2021/02/saml/username` |
+| authentik default SAML Mapping: WindowsAccountName | `http://schemas.microsoft.com/ws/2008/06/identity/claims/windowsaccountname` |
+
+To view managed mappings, disable **Hide managed mappings** on the **Property Mappings** page.
+
+### Custom attribute examples
+
+Some SPs require first name and last name as separate attributes. Create two custom mappings:
+
+**Surname mapping**
+- SAML Attribute Name: `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname`
+
+```python
+return request.user.name.rsplit(" ", 1)[-1]
+```
+
+**Given name mapping**
+- SAML Attribute Name: `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname`
+
+```python
+return request.user.name.split(" ", 1)[0]
+```
+
+**Custom department attribute**
+- SAML Attribute Name: `department`
+
+```python
+return request.user.attributes.get("department", "")
+```

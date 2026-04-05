@@ -1,0 +1,304 @@
+---
+title: "Event logs"
+description: "Monitor, filter, and act on every action authentik captures — from login attempts to model changes — using event logs, notification rules, and webhook transports."
+---
+
+Events are authentik's built-in audit logging system. Every action — whether triggered by a user or by authentik itself — produces an event record. Sensitive values such as passwords are automatically stripped before any event is saved.
+
+You can view events at a glance on the **Overview** dashboard, or browse the full searchable list under **Events > Logs** in the Admin interface.
+
+## Event retention
+
+Events are retained for 365 days by default. To change this, navigate to **System > Settings** and update the **Event retention** field (for example, `days=90`). Only new events are affected when you change the value.
+
+To forward events to an external system such as a SIEM, route the log output from all authentik containers. Every event creation is logged at the `info` level. When forwarding externally, you can reduce the internal retention period to `days=1` to keep the database small.
+
+## Event types
+
+The following actions produce events. You can use these action names when building notification rules or writing search queries.
+
+<AccordionGroup>
+  <Accordion title="Authentication">
+    | Action | Description |
+    |---|---|
+    | `login` | A user successfully logs in, including the auth method and source used. |
+    | `login_failed` | A failed login attempt, including the username tried. |
+    | `logout` | A user logs out. |
+    | `password_set` | A user sets their password. |
+    | `suspicious_request` | A suspicious request was received — for example, a revoked token was used. |
+  </Accordion>
+
+  <Accordion title="User & account actions">
+    | Action | Description |
+    |---|---|
+    | `user_write` | A user's data is written during a flow execution. |
+    | `authorize_application` | A user authorizes an OAuth2 application. |
+    | `source_linked` | A user links an external source (e.g. GitHub) to their account. |
+    | `invitation_used` | An enrollment invitation is consumed. |
+    | `impersonation_started` | An admin starts impersonating a user. |
+    | `impersonation_ended` | An admin ends impersonation. |
+  </Accordion>
+
+  <Accordion title="Secrets & tokens">
+    | Action | Description |
+    |---|---|
+    | `secret_view` | A user views a token's or certificate's raw data. |
+    | `secret_rotate` | A token was automatically rotated by authentik. |
+  </Accordion>
+
+  <Accordion title="Policies & flows">
+    | Action | Description |
+    |---|---|
+    | `policy_execution` | A policy ran (only when **Execution Logging** is enabled on that policy). |
+    | `policy_exception` | A policy caused an unhandled exception. |
+    | `property_mapping_exception` | A property mapping caused an unhandled exception. |
+    | `flow_execution` | A flow execution event. |
+    | `configuration_error` | A configuration error occurred, for example during application authorization. |
+    | `configuration_warning` | A deprecation or configuration warning was recorded. |
+  </Accordion>
+
+  <Accordion title="Model changes">
+    | Action | Description |
+    |---|---|
+    | `model_created` | Any object was created, including the user who made the request. |
+    | `model_updated` | Any object was updated, including the user who made the request. |
+    | `model_deleted` | Any object was deleted, including the user who made the request. |
+
+    <Note>
+      With a valid Enterprise license (authentik 2024.2+), `model_created`, `model_updated`, and `model_deleted` events include a field-level diff showing exactly what changed, including previous and new values.
+    </Note>
+  </Accordion>
+
+  <Accordion title="System">
+    | Action | Description |
+    |---|---|
+    | `system_task_execution` | A background system task ran. |
+    | `system_task_exception` | A background task failed with an exception. |
+    | `system_exception` | A general unhandled exception occurred in authentik. |
+    | `email_sent` | An email was sent; the event includes the email content. |
+    | `update_available` | A newer version of authentik is available. |
+    | `export_ready` | A data export has been generated and is ready to download. |
+  </Accordion>
+
+  <Accordion title="Access reviews (Enterprise)">
+    | Action | Description |
+    |---|---|
+    | `review_initiated` | An access review was started. |
+    | `review_overdue` | An access review passed its deadline. |
+    | `review_attested` | An access review was attested by a reviewer. |
+    | `review_completed` | An access review was completed. |
+  </Accordion>
+</AccordionGroup>
+
+## Searching and filtering events
+
+Navigate to **Events > Logs** to see all events. The list shows the event volume graph along with a searchable, paginated table.
+
+### Basic search
+
+Use the search bar to filter by common fields. Click any event row's expand arrow to view its full context including HTTP request details, the authenticated user, client IP, and associated brand.
+
+### Advanced queries (Enterprise)
+
+With an Enterprise license, the **Search** field supports a structured query language with autocomplete.
+
+**Fields:** `action`, `event_uuid`, `app`, `client_ip`, `user`, `brand`, `context`, `created`
+
+**Operators:** `=`, `!=`, `~`, `!~`, `startswith`, `not startswith`, `endswith`, `not endswith`, `in`, `not in`
+
+**Example queries:**
+
+```text Filter by action
+action = "login"
+```
+
+```text Filter by IP address
+client_ip = "10.0.0.1"
+```
+
+```text Filter by username (multiple values)
+user.username in ["alice", "bob"]
+```
+
+```text Filter by authorized application
+authorized_application.name = "My App"
+```
+
+```text Filter by geographic location
+context.geo.country = "Germany"
+```
+
+```text Filter by brand
+brand.name = "Default brand"
+```
+
+<Tip>
+  For compound fields like `user`, `brand`, and `context`, you must use dot notation — for example `user.username` rather than `user` alone.
+</Tip>
+
+### Exporting events (Enterprise)
+
+<Steps>
+  <Step title="Apply filters">
+    Navigate to **Events > Logs** and apply any search query or ordering you want reflected in the export.
+  </Step>
+  <Step title="Start the export">
+    Click **Export** above the event list and confirm the export parameters in the dialog.
+  </Step>
+  <Step title="Download the file">
+    The export runs as a background task. When it completes, you receive a notification in the notification drawer. Click **Download** in the notification.
+  </Step>
+</Steps>
+
+To view, download, or delete past exports, navigate to **Events > Data Exports**.
+
+## Notification rules
+
+Notification rules let you automatically alert users or external systems when specific events occur. Rules are evaluated by the authentik Policy Engine.
+
+### Workflow
+
+<Steps>
+  <Step title="Create a notification transport">
+    Decide how notifications should be delivered — in the UI, by email, or via webhook. Navigate to **Events > Notification Transports** and click **Create**.
+  </Step>
+  <Step title="Create a policy">
+    Create either an **Event Matcher policy** (for simple action-based matching) or an **Expression policy** (for custom logic) that defines which events should trigger a notification.
+  </Step>
+  <Step title="Create a notification rule">
+    Navigate to **Events > Notification Rules** and click **Create**. Select the transport, severity level, and destination group. Then expand the rule and click **Bind existing Policy/Group/User** to attach the policy you created.
+  </Step>
+</Steps>
+
+<Note>
+  Policies are always evaluated regardless of whether a destination group is selected. However, notifications are only dispatched when a group or the **Send notification to event user** option is configured on the rule.
+</Note>
+
+<Warning>
+  To prevent infinite loops, any events created by a policy that is attached to a notification rule will never themselves trigger notifications.
+</Warning>
+
+### Notification severity levels
+
+Each rule is assigned a severity that applies to all notifications it creates:
+
+| Severity | Use for |
+|---|---|
+| `notice` | Informational events requiring no action (default). |
+| `warning` | Events that may require investigation. |
+| `alert` | Events requiring immediate attention. |
+
+### Default transports
+
+Two transports are created automatically on every authentik installation:
+
+- **`default-email-transport`** — Delivers notifications via the global email configuration.
+- **`default-local-transport`** — Shows notifications inside the authentik UI.
+
+## Notification transports
+
+Transports define the delivery channel for notifications.
+
+<Tabs>
+  <Tab title="Local (UI)">
+    Notifications appear in the authentik interface in the notification drawer. No additional configuration is needed.
+  </Tab>
+  <Tab title="Email">
+    Notifications are sent to the email address of each user in the destination group. Uses the global email configuration set during installation.
+
+    The email subject prefix defaults to `authentik Notification: ` and can be changed per-transport.
+  </Tab>
+  <Tab title="Webhook (generic)">
+    A `POST` request is sent to the configured URL with a JSON body:
+
+    ```json
+    {
+        "body": "body of the notification message",
+        "severity": "notice",
+        "user_email": "notification recipient's email",
+        "user_username": "notification recipient's username",
+        "event_user_email": "user who triggered the event's email",
+        "event_user_username": "user who triggered the event's username"
+    }
+    ```
+
+    The `Content-Type` header is set to `text/json`. You can customize the request body and headers by assigning **Webhook Body Mapping** and **Webhook Header Mapping** property mappings.
+
+    If the webhook server uses a certificate from a private CA, select it in the **Webhook Certificate Authority** field.
+  </Tab>
+  <Tab title="Webhook (Slack/Discord)">
+    Sends a Slack-formatted attachment payload. Compatible with Discord webhooks — append `/slack` to your Discord webhook URL.
+
+    The payload includes notification severity, the dispatched-for user, and up to 25 string fields from the event context.
+  </Tab>
+</Tabs>
+
+### Custom webhook mappings
+
+Use property mappings to control exactly what is sent in a webhook request.
+
+**Body mapping example** — include only the notification body under a custom key:
+
+```python
+return {
+    "foo": request.context['notification'].body,
+}
+```
+
+**Header mapping example** — add a Bearer token for authentication:
+
+```python
+return {
+    "Authorization": "Bearer <token>"
+}
+```
+
+## Expression policy examples for notifications
+
+Expression policies give you precise control over which events trigger a notification.
+
+<AccordionGroup>
+  <Accordion title="Alert on login from an unknown device">
+    ```python
+    event = request.context.get("event", None)
+    if not event:
+        return False
+
+    if event.action != "login":
+        return False
+
+    known_device = event.context["auth_method_args"]["known_device"]
+    return known_device == False
+    ```
+  </Accordion>
+
+  <Accordion title="Alert when an application is created without any policy binding">
+    ```python
+    from authentik.core.models import Application
+    from authentik.policies.models import PolicyBinding
+
+    event = request.context.get("event", None)
+    if not event or event.action != "model_created":
+        return False
+
+    if event.context["model"]["app"] != "authentik_core" or event.context["model"]["model_name"] != "application":
+        return False
+
+    application_pk = event.context["model"]["pk"]
+    application = Application.objects.filter(pk=application_pk).first()
+    if not application:
+        return False
+
+    return not PolicyBinding.objects.filter(target=application).exists()
+    ```
+  </Accordion>
+
+  <Accordion title="Trigger on login from a specific IP range">
+    ```python
+    if "event" not in request.context:
+        return False
+
+    return ip_address(request.context["event"].client_ip) in ip_network('192.0.2.0/24')
+    ```
+  </Accordion>
+</AccordionGroup>

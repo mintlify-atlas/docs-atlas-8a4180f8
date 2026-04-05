@@ -1,0 +1,277 @@
+---
+title: LDAP provider
+description: Expose authentik users and groups as an LDAP directory. Covers base DN, bind modes, search modes, LDAPS, MFA support, service account setup, and outpost deployment.
+---
+
+The LDAP provider exposes authentik's users and groups as a read-only LDAP directory. Applications can bind against it using standard LDAP, enabling SSO for systems that only support LDAP authentication — such as Linux systems via SSSD, VPNs, and legacy enterprise software.
+
+The LDAP provider requires an [LDAP outpost](/admin/outposts) to handle incoming connections.
+
+## Directory structure
+
+All objects are served under the configured **Base DN**. The default base DN is `DC=ldap,DC=goauthentik,DC=io`.
+
+| Container | DN | Contents |
+|---|---|---|
+| Users | `ou=users,<base DN>` | All authentik users |
+| Groups | `ou=groups,<base DN>` | All authentik groups |
+| Virtual groups | `ou=virtual-groups,<base DN>` | Per-user virtual primary groups (POSIX compatibility) |
+
+### User attributes
+
+| Attribute | Description |
+|---|---|
+| `cn` | Username |
+| `uid` | Unique user identifier |
+| `uidNumber` | Numeric UID (`uid_start_number` + user PK, default starts at 2000) |
+| `name` | Full name |
+| `displayName` | Display name |
+| `mail` | Email address |
+| `objectClass` | `user`, `organizationalPerson`, `goauthentik.io/ldap/user` |
+| `memberOf` | DNs of all groups the user belongs to |
+| `homeDirectory` | Default: `/home/<username>`. Override with a `homeDirectory` user or group attribute. |
+| `ak-active` | `true` if the account is active |
+| `ak-superuser` | `true` if the account has superuser permissions |
+
+<Note>
+Custom user attributes are also returned as LDAP attributes and will override built-in attributes with the same name. Periods and slashes in attribute names are sanitized.
+</Note>
+
+### Group attributes
+
+| Attribute | Description |
+|---|---|
+| `cn` | Group name |
+| `uid` | Unique group identifier |
+| `gidNumber` | Numeric GID (`gid_start_number` + derived from group PK, default starts at 4000) |
+| `member` | DNs of all members, including members of child groups |
+| `memberOf` | DN of parent group (if any) |
+| `objectClass` | `group`, `goauthentik.io/ldap/group` |
+
+Virtual groups have the same attributes as regular groups plus `objectClass: goauthentik.io/ldap/virtual-group`. Their `gidNumber` matches the user's `uidNumber`.
+
+## Create an LDAP provider
+
+Setting up the LDAP provider involves four steps: an optional custom authentication flow, the application/provider pair, a service account, and an outpost.
+
+### Step 1: Create a custom authentication flow (optional)
+
+The `default-authentication-flow` supports DUO, TOTP, and static authenticators. WebAuthn and SMS are not supported by LDAP.
+
+If you only use LDAP-supported authenticators or dedicated service accounts for binding, skip this step.
+
+To create a minimal LDAP authentication flow:
+
+<Steps>
+  <Step title="Create a Password stage">
+    Navigate to **Flows and Stages > Stages**, click **Create**, and select **Password Stage**.
+
+    - **Name**: `ldap-authentication-password-stage`
+    - **Backends**: leave defaults
+  </Step>
+  <Step title="Create an Identification stage">
+    Click **Create** and select **Identification Stage**.
+
+    - **Name**: `ldap-identification-stage`
+    - **User fields**: select `Username` and `Email` (add UPN if needed)
+    - **Password stage**: select the password stage created above
+  </Step>
+  <Step title="Create a User Login stage">
+    Click **Create** and select **User Login Stage**.
+
+    - **Name**: `ldap-authentication-login-stage`
+  </Step>
+  <Step title="Create the flow">
+    Navigate to **Flows and Stages > Flows**, click **Create**:
+
+    - **Name** / **Slug**: `ldap-authentication-flow`
+    - **Designation**: `Authentication`
+
+    After creation, open the flow, go to **Stage Bindings**, and bind:
+    - Identification stage at order `10`
+    - User Login stage at order `30`
+  </Step>
+</Steps>
+
+### Step 2: Create the application and provider
+
+<Steps>
+  <Step title="Open the wizard">
+    Navigate to **Applications > Applications** and click **Create with Provider**.
+  </Step>
+  <Step title="Configure the application">
+    Provide a name and slug, then click **Next**.
+  </Step>
+  <Step title="Select LDAP">
+    Choose **LDAP Provider** as the provider type and click **Next**.
+  </Step>
+  <Step title="Configure the provider">
+    Fill in the provider settings (see [Configuration reference](#configuration-reference)). If using a custom authentication flow, set **Bind flow** to the flow created in step 1. Click **Submit**.
+  </Step>
+</Steps>
+
+### Step 3: Create a service account
+
+The service account is the LDAP bind user for applications that need to search the directory.
+
+<Steps>
+  <Step title="Create the user">
+    Navigate to **Directory > Users** and click **New User**. Provide a name (e.g., `ldapservice`) and click **Create**.
+  </Step>
+  <Step title="Set a password">
+    Open the user, click **Set password** under **Recovery**, and set a secure password.
+
+    The default DN for this user is:
+    ```
+    cn=ldapservice,ou=users,DC=ldap,DC=goauthentik,DC=io
+    ```
+  </Step>
+  <Step title="Assign the search permission">
+    Create a role with the `Search full LDAP directory` permission and assign it to the service account:
+
+    1. Navigate to **Directory > Roles** and click **Create**. Name it (e.g., `LDAP search`).
+    2. Open the role, go to the **Users** tab, and click **Add existing user**. Select the service account.
+    3. Navigate to **Applications > Providers**, open the LDAP provider, and go to the **Permissions** tab.
+    4. Click **Assign Object Permissions**, select the role, enable **Search full LDAP directory**, and click **Assign**.
+  </Step>
+</Steps>
+
+### Step 4: Create an LDAP outpost
+
+<Steps>
+  <Step title="Create the outpost">
+    Navigate to **Applications > Outposts** and click **Create**.
+
+    - **Name**: any descriptive name
+    - **Type**: `LDAP`
+    - **Integration**: select your deployment integration or leave blank to deploy manually
+    - **Applications**: select the LDAP application
+  </Step>
+  <Step title="Deploy">
+    Deploy the outpost using your preferred method. The outpost listens on port 389 (LDAP) and port 636 (LDAPS).
+  </Step>
+</Steps>
+
+<Warning>
+If you have multiple LDAP providers, each must have a unique base DN. Adding multiple providers with the same base DN causes inconsistent behavior in the outpost.
+
+Use a distinguishing prefix, for example: `OU=appname,DC=ldap,DC=goauthentik,DC=io`
+</Warning>
+
+## Configuration reference
+
+<ParamField path="base_dn" type="string" default="DC=ldap,DC=goauthentik,DC=io">
+  The DN under which the LDAP directory is served. All users, groups, and virtual groups are nested under this DN.
+</ParamField>
+
+<ParamField path="bind_mode" type="string" default="direct">
+  Controls how bind requests are processed.
+  - `direct` — every bind triggers a request to the authentik API. Always returns fresh data.
+  - `cached` — bind results are cached in memory for the session duration. Faster but does not reflect session revocations or credential changes until the cache expires.
+</ParamField>
+
+<ParamField path="search_mode" type="string" default="direct">
+  Controls how search requests are served.
+  - `direct` — every search triggers one or more authentik API requests. Always current.
+  - `cached` — the outpost periodically fetches all users and groups and holds them in memory. Much faster but may return stale data.
+</ParamField>
+
+<ParamField path="mfa_support" type="boolean" default="true">
+  Enables code-based MFA. When enabled, users append their TOTP or static authenticator code to their password separated by a semicolon.
+
+  Example: `mypassword;123456`
+
+  Enable only when all users binding to this provider have a supported authenticator configured, as passwords containing semicolons may be rejected unexpectedly.
+</ParamField>
+
+<ParamField path="uid_start_number" type="integer" default="2000">
+  Starting offset for `uidNumber` values. The user's internal PK is added to this number. Default avoids collisions with local system UIDs.
+</ParamField>
+
+<ParamField path="gid_start_number" type="integer" default="4000">
+  Starting offset for `gidNumber` values. Default avoids collisions with local system GIDs and user primary groups.
+</ParamField>
+
+<ParamField path="certificate" type="CertificateKeyPair">
+  Certificate used for LDAPS (SSL/TLS). Configure together with **TLS Server Name** to enable LDAPS on port 636.
+</ParamField>
+
+<ParamField path="tls_server_name" type="string">
+  The TLS Server Name used to select the correct certificate for LDAPS. Must match the hostname clients connect to.
+</ParamField>
+
+## LDAPS (SSL/TLS)
+
+Configure SSL by selecting a **Certificate** and **TLS Server Name** on the provider. StartTLS is also supported.
+
+The outpost uses the **TLS Server Name** to pick the correct certificate — not the bind DN — because TLS negotiation happens before the bind request.
+
+<Warning>
+Use LDAPS (port 636) in production to prevent credentials from being transmitted in plaintext.
+</Warning>
+
+## Supported authentication stages
+
+The following flow stages work with the LDAP bind flow:
+
+- Identification stage
+- Password stage
+- Authenticator validation stage (DUO, TOTP, static only — SMS not supported)
+- User Login stage
+- User Logout stage
+- Deny stage
+
+## MFA support
+
+When **MFA Support** is enabled and the bind flow includes an Authenticator Validation stage, users can authenticate with MFA by appending the code to their password:
+
+```
+<password>;<mfa_code>
+```
+
+Supported authenticator types: DUO, TOTP, static. SMS-based authenticators are not supported because they require authentik to initiate an outbound code delivery, which is not possible during the LDAP bind.
+
+## Verify the configuration
+
+<Tabs>
+  <Tab title="ldapsearch (Linux / macOS)">
+    Install `ldapsearch`:
+
+    ```shell
+    # Debian/Ubuntu
+    sudo apt-get install ldap-utils -y
+
+    # CentOS/RHEL
+    sudo yum install openldap-clients -y
+
+    # macOS (Homebrew)
+    brew install openldap
+    ```
+
+    Search the directory using the service account:
+
+    ```shell
+    ldapsearch \
+      -x \
+      -H ldap://<outpost-ip>:389 \
+      -D 'cn=ldapservice,ou=users,DC=ldap,DC=goauthentik,DC=io' \
+      -w '<password>' \
+      -b 'DC=ldap,DC=goauthentik,DC=io' \
+      '(objectClass=user)'
+    ```
+
+    For LDAPS, use `ldaps://` and port `636`.
+  </Tab>
+  <Tab title="dsquery (Windows)">
+    ```powershell
+    dsquery * `
+      -s <outpost-ip> `
+      -u "cn=ldapservice,ou=users,DC=ldap,DC=goauthentik,DC=io" `
+      -p <password> `
+      -b "DC=ldap,DC=goauthentik,DC=io" `
+      -filter "(objectClass=user)"
+    ```
+  </Tab>
+</Tabs>
+
+The first successful bind creates an event in **Events > Logs**. Subsequent successful logins from the same user in cached bind mode are not logged until the cache expires.

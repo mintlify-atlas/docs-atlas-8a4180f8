@@ -1,0 +1,314 @@
+---
+title: Directory sync
+description: Synchronize users and groups from LDAP directories (Active Directory, FreeIPA) or accept push-based provisioning via SCIM from Okta, Entra ID, Google Workspace, and others.
+---
+
+Directory sync keeps authentik's user and group database up to date with an external directory. authentik supports two models:
+
+- **Pull-based (LDAP)**: authentik periodically queries an LDAP server and imports or updates users and groups.
+- **Push-based (SCIM)**: an external system sends create, update, and delete operations to authentik's SCIM endpoint as they happen.
+
+## LDAP source
+
+The LDAP source connects authentik to any LDAP v3-compatible directory. Users and groups are imported according to a configurable schedule and property mappings.
+
+<Note>
+For Active Directory and FreeIPA, follow the dedicated setup guides in the sections below. They list the non-default settings specific to each directory.
+</Note>
+
+### Configuration reference
+
+All LDAP source settings are found under **Directory** > **Federation and Social login** > (LDAP source).
+
+#### Sync settings
+
+| Setting | Description |
+|---|---|
+| **Enabled** | Toggle the source on or off. |
+| **Sync users** | Import and update users from LDAP. |
+| **Sync groups** | Import and update groups from LDAP. |
+| **Delete Not Found Objects** | Delete users/groups in authentik when they are no longer found in LDAP. Requires the corresponding sync toggle to be enabled. |
+| **User password writeback** | Write password changes made in authentik back to the LDAP server. Requires LDAPS (`ldaps://`). |
+| **Update internal password on login** | When a user authenticates via LDAP, cache the hashed password in authentik so they can log in if the LDAP server is unreachable. |
+
+#### Connection settings
+
+| Setting | Description |
+|---|---|
+| **Server URI** | URI of the LDAP server, e.g. `ldap://dc.company` or `ldaps://dc.company`. Separate multiple URIs with a comma for failover. |
+| **Enable StartTLS** | Use StartTLS on an `ldap://` connection. Incompatible with `ldaps://`. |
+| **Use Server URI for SNI verification** | Required for servers using TLS 1.3+. |
+| **TLS Verification Certificate** | Keypair used to validate the remote certificate. |
+| **TLS Client authentication certificate** | Client certificate keypair for mutual TLS authentication. |
+| **Bind CN** | DN or UPN of the service account used for binding (e.g. `svc_authentik@company` or `cn=svc_authentik,cn=users,...`). |
+| **Bind Password** | Password for the bind account. |
+| **Base DN** | The root DN for all LDAP queries. |
+
+#### LDAP attribute mapping
+
+| Setting | Description |
+|---|---|
+| **User Property Mappings** | Mappings that translate LDAP user attributes to authentik user properties. At least one must be selected when **Sync users** is enabled. |
+| **Group Property Mappings** | Mappings that translate LDAP group attributes to authentik group properties. At least one must be selected when **Sync groups** is enabled. |
+
+#### Additional settings
+
+| Setting | Description |
+|---|---|
+| **Parent Group** | All groups imported from LDAP will be added as children of this group. |
+| **User path** | Path template for new users created by the sync (e.g. `users/ldap`). |
+| **Additional User DN** | Prepended to the Base DN to narrow the search scope for users. |
+| **Additional Group DN** | Prepended to the Base DN to narrow the search scope for groups. |
+| **User object filter** | LDAP filter for user objects (e.g. `(&(objectClass=user)(!(objectClass=computer)))`). |
+| **Group object filter** | LDAP filter for group objects (e.g. `(objectClass=group)`). |
+| **Lookup using a user attribute** | Resolve group membership from a user attribute (`memberOf`) instead of a group attribute (`member`). Useful for Active Directory and FreeIPA nested groups. |
+| **Group membership field** | User or group attribute that determines membership (e.g. `memberOf` or `member`). |
+| **User membership attribute** | The authentik user attribute compared against **Group membership field** (typically `distinguishedName` or `uid`). |
+| **Object uniqueness field** | LDAP attribute used as a stable unique identifier (e.g. `objectSid`, `ipaUniqueID`). |
+
+### Built-in property mappings
+
+authentik ships with the following LDAP property mappings. Select the mappings that match your directory:
+
+| Mapping | Directory |
+|---|---|
+| `authentik default Active Directory Mapping: givenName` | Active Directory |
+| `authentik default Active Directory Mapping: sAMAccountName` | Active Directory |
+| `authentik default Active Directory Mapping: sn` | Active Directory |
+| `authentik default Active Directory Mapping: userPrincipalName` | Active Directory |
+| `authentik default LDAP Mapping: mail` | Generic LDAP |
+| `authentik default LDAP Mapping: Name` | Generic LDAP |
+| `authentik default OpenLDAP Mapping: cn` | OpenLDAP / FreeIPA |
+| `authentik default OpenLDAP Mapping: uid` | OpenLDAP / FreeIPA |
+
+### Custom property mappings
+
+Create custom mappings under **Customization** > **Property Mappings** (select **LDAP Source Property Mapping**). The expression receives two variables:
+
+| Variable | Description |
+|---|---|
+| `ldap` | Python dictionary of the raw LDAP object attributes |
+| `dn` | The distinguished name of the object |
+
+```python
+return {
+    "username": ldap.get("uid"),  # list_flatten applied automatically to top-level keys
+    "attributes": {
+        "phone": list_flatten(ldap.get("telephoneNumber")),  # must be explicit in attributes
+        "department": list_flatten(ldap.get("department")),
+    },
+}
+```
+
+To skip an object entirely:
+
+```python
+if ldap.get("cn") == "do-not-sync":
+    raise SkipObject
+```
+
+### Password login behavior
+
+By default, authentik does not cache LDAP passwords. If the LDAP server is unreachable, users who have only ever authenticated via LDAP will be unable to log in. Enable **Update internal password on login** to store a hashed copy of the password in authentik.
+
+<Warning>
+When password caching is enabled, be aware that:
+
+- The cached password is not invalidated when the LDAP password changes. For Active Directory and FreeIPA, authentik will overwrite its cached password during the next sync. For other servers, the cached password remains valid indefinitely until the next successful LDAP login.
+- Different password hashing algorithms may apply between LDAP and authentik, which could affect compliance requirements.
+</Warning>
+
+---
+
+## Active Directory setup
+
+<Steps>
+  <Step title="Create a service account in Active Directory">
+    1. Open **Active Directory Users and Computers** on a domain controller.
+    2. Navigate to an Organizational Unit and create a new **User** service account (for example, `svc_authentik`).
+    3. Set a strong password (use `pwgen 64 1` or `openssl rand 36 | base64 -w 0`). Ensure **Reset user password and force password change at next logon** is unchecked.
+    4. Open the **Delegation of Control Wizard** on the domain, select the service account, and grant it read permissions across the domain.
+
+    If you need **User password writeback**, grant the service account additional delegation permissions for resetting passwords.
+  </Step>
+  <Step title="Create an LDAP source in authentik">
+    1. Navigate to **Directory** > **Federation & Social login** > **Create** > **LDAP Source**.
+    2. Configure **Connection Settings**:
+       - **Server URI**: `ldap://ad.company` (use `ldaps://` if password writeback is needed)
+       - **Bind CN**: `<service-account>@ad.company`
+       - **Bind Password**: service account password
+       - **Base DN**: your domain base DN (e.g. `dc=company,dc=com`)
+    3. Configure **LDAP Attribute Mapping**:
+       - **User Property Mappings**: select all mappings starting with `authentik default LDAP` and `authentik default Active Directory`
+       - **Group Property Mappings**: select `authentik default LDAP Mapping: Name`
+    4. Configure **Additional Settings** as needed:
+       - **User object filter**: `(&(objectClass=user)(!(objectClass=computer)))` (excludes computer accounts)
+       - **Group object filter**: `(objectClass=group)`
+       - **Lookup using a user attribute**: enabled (for nested group support via `memberOf:1.2.840.113556.1.4.1941:`)
+       - **Group membership field**: `memberOf`
+       - **User membership attribute**: `distinguishedName`
+       - **Object uniqueness field**: `objectSid`
+  </Step>
+  <Step title="Enable LDAP password backend">
+    Go to **Flows and Stages** > **Stages** and open your **Password Stage**. Enable the **authentik LDAP** backend so users can authenticate with their Active Directory passwords.
+  </Step>
+  <Step title="Verify sync">
+    After saving the source, authentik begins an LDAP sync in the background. Check **Dashboards** > **System Tasks** to see the sync status.
+  </Step>
+</Steps>
+
+<Note>
+Windows Server 2025 requires LDAP signing by default, which can disrupt connectivity when not using LDAPS. Use `ldaps://` on port 636, or disable LDAP signing on the domain controller.
+</Note>
+
+---
+
+## FreeIPA setup
+
+<Steps>
+  <Step title="Create a bind user in FreeIPA">
+    1. Create a user in FreeIPA (e.g. `svc_authentik`) with a strong password.
+    2. On the user's **Roles** tab, assign the `User Administrators` role (required for password reset support).
+  </Step>
+  <Step title="Create an LDAP source in authentik">
+    1. Navigate to **Directory** > **Federation and Social Login** > **Create** > **LDAP Source**.
+    2. Configure **Connection settings**:
+       - **Server URI**: `ldaps://ipa1.freeipa.company`
+       - **Bind CN**: `uid=svc_authentik,cn=users,cn=accounts,dc=freeipa,dc=company`
+       - **Bind Password**: bind user password
+       - **Base DN**: `dc=freeipa,dc=company`
+    3. Configure **LDAP Attribute mapping**:
+       - **User Property Mappings**: select all `authentik default LDAP` and `authentik default OpenLDAP` mappings
+       - **Group Property Mappings**: select `authentik default OpenLDAP Mapping: cn`
+    4. Configure **Additional settings**:
+       - **Additional User DN**: `cn=users,cn=accounts`
+       - **Additional Group DN**: `cn=groups,cn=accounts`
+       - **User object filter**: `(objectClass=person)`
+       - **Group object filter**: `(objectClass=groupofnames)`
+       - **Group membership field**: `memberOf`
+       - **User membership attribute**: `distinguishedName`
+       - **Lookup using user attribute**: enabled
+       - **Object uniqueness field**: `ipaUniqueID`
+  </Step>
+  <Step title="Enable LDAP password backend">
+    Go to **Flows and Stages** > **Stages** > **Password Stage** and confirm that **User database + LDAP password** is selected.
+  </Step>
+  <Step title="Trigger first sync">
+    Open the source, go to the **Sync** tab, and click **Run sync again** to start the initial synchronization.
+  </Step>
+</Steps>
+
+<Note>
+FreeIPA groups can contain nested groups. The `memberOf` user attribute lists all memberships (direct and indirect). To sync only direct memberships, set **Group membership field** to `member`, disable **Lookup using user attribute**, and use `distinguishedName` as the user membership attribute.
+</Note>
+
+---
+
+## SCIM source (push-based provisioning)
+
+The SCIM source exposes a RESTful endpoint that external systems use to push user and group changes to authentik in real time. SCIM is supported by Okta, Microsoft Entra ID, Google Workspace, and many other enterprise IdPs.
+
+### How it works
+
+When the SCIM source is created, authentik:
+
+1. Generates a service account and a bearer token.
+2. Exposes a SCIM v2 endpoint at: `https://authentik.company/source/scim/<source-slug>/v2`
+
+The external system authenticates all requests with the bearer token. authentik processes the SCIM operations and creates, updates, or deletes users and groups accordingly.
+
+### Supported endpoints
+
+| Endpoint | Operations |
+|---|---|
+| `/v2/Users` | List, create, update, delete users |
+| `/v2/Groups` | List, create, update, delete groups |
+| `/v2/ServiceProviderConfig` | Metadata about supported features |
+| `/v2/ResourceTypes` | Lists available resource types |
+
+### Create a SCIM source
+
+<Steps>
+  <Step title="Create the source">
+    Navigate to **Directory** > **Federation & Social login** > **Create** > **SCIM Source**. Give the source a name and click **Create**.
+  </Step>
+  <Step title="Copy the SCIM Base URL and token">
+    Click the source's name to open its detail page. Copy the **SCIM Base URL** and use **Click to copy token** to copy the bearer token.
+  </Step>
+  <Step title="Configure the external system">
+    In your external IdP (for example, Okta or Entra ID), configure SCIM provisioning:
+    - **SCIM endpoint URL**: the SCIM Base URL from above
+    - **Authentication**: Bearer token, using the token from above
+  </Step>
+</Steps>
+
+### SCIM property mappings
+
+SCIM property mappings translate the incoming SCIM payload into authentik user and group properties. Each top-level SCIM attribute is available as a Python variable in the expression. Keys containing characters not valid in Python identifiers are converted by replacing those characters with `_`.
+
+For example, given this SCIM payload:
+
+```json
+{
+    "schemas": ["urn:scim:schemas:core:2.0"],
+    "userName": "foo.bar",
+    "name": {
+        "familyName": "bar",
+        "givenName": "foo",
+        "formatted": "foo bar"
+    },
+    "emails": [
+        {"value": "foo.bar@example.com", "type": "work", "primary": true}
+    ],
+    "urn:scim:schemas:extension:enterprise:2.0": {
+        "department": "Engineering"
+    }
+}
+```
+
+The following variables are available in the mapping expression:
+
+| Variable | Type |
+|---|---|
+| `schemas` | list of strings |
+| `userName` | string |
+| `name` | dictionary |
+| `emails` | list of dictionaries |
+| `urn_scim_schemas_extension_enterprise_2_0` | dictionary |
+
+Example mapping that extracts the primary email and department:
+
+```python
+primary_email = next(
+    (e["value"] for e in (emails or []) if e.get("primary")), None
+)
+department = (urn_scim_schemas_extension_enterprise_2_0 or {}).get("department")
+
+return {
+    "username": userName,
+    "name": (name or {}).get("formatted", userName),
+    "email": primary_email,
+    "attributes": {
+        "department": department,
+    },
+}
+```
+
+---
+
+## Sync scheduling
+
+For LDAP sources, authentik runs synchronization tasks automatically. You can also trigger a manual sync at any time:
+
+1. Navigate to **Directory** > **Federation and Social login** and click the LDAP source's name.
+2. Click the **Sync** tab.
+3. Click **Run sync again**.
+
+Sync results and any errors are visible under **Dashboards** > **System Tasks**.
+
+## Conflict resolution
+
+When an incoming record (from LDAP sync or SCIM) matches an existing authentik user or group, authentik updates the existing object rather than creating a duplicate. The stable link between the external record and the authentik object is established by the **Object uniqueness field** (LDAP) or the SCIM resource `id`.
+
+- **Attributes** are merged rather than replaced — existing custom attributes not present in the source are preserved.
+- **Deletions**: when **Delete Not Found Objects** is enabled on an LDAP source, objects that were previously synced but are no longer returned by LDAP are deleted from authentik. For SCIM, deletions are handled by the external system sending a `DELETE` request to the SCIM endpoint.

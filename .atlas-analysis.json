@@ -1,0 +1,121 @@
+{
+  "projectType": "saas",
+  "projectName": "authentik",
+  "projectDescription": "authentik is an open-source Identity Provider (IdP) and Single Sign-On (SSO) platform supporting OAuth2/OIDC, SAML, LDAP, SCIM, and RADIUS, designed for self-hosting from small labs to enterprise-scale deployments.",
+  "theme": "aspen",
+  "primaryColor": "#ffffff",
+  "lightColor": "#f64c2e",
+  "darkColor": "#e9b292",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "install/docker-compose",
+              "install/kubernetes",
+              "install/first-steps"
+            ]
+          },
+          {
+            "group": "Providers & Applications",
+            "pages": [
+              "providers/overview",
+              "providers/oauth2-oidc",
+              "providers/saml",
+              "providers/ldap",
+              "providers/proxy",
+              "providers/radius-scim"
+            ]
+          },
+          {
+            "group": "Flows & Policies",
+            "pages": [
+              "flows/overview",
+              "flows/stages",
+              "policies/overview",
+              "policies/expressions"
+            ]
+          },
+          {
+            "group": "Users, Groups & Sources",
+            "pages": [
+              "users/overview",
+              "users/groups-roles",
+              "sources/overview",
+              "sources/social-logins",
+              "sources/directory-sync"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "admin/events",
+              "admin/certificates",
+              "admin/outposts",
+              "admin/branding",
+              "admin/configuration"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Developer",
+        "groups": [
+          {
+            "group": "API & Blueprints",
+            "pages": [
+              "developer/api-overview",
+              "developer/blueprints",
+              "developer/property-mappings"
+            ]
+          },
+          {
+            "group": "Contributing",
+            "pages": [
+              "developer/setup",
+              "developer/contributing"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "OAuth2/OIDC Identity Provider — full server-side implementation supporting authorization code, client credentials, device code, and PKCE flows",
+    "SAML 2.0 Identity Provider and Service Provider support",
+    "LDAP provider for applications that require directory-style authentication",
+    "Proxy provider for reverse-proxy-based application protection without code changes",
+    "RADIUS and SCIM provider support for network access and directory provisioning",
+    "Customizable Flows and Stages system for defining authentication journeys",
+    "Policy engine with expression policies (Python), event matcher, reputation, and GeoIP policies",
+    "Multi-factor authentication via TOTP, WebAuthn, Duo, SMS, and email",
+    "Outposts for deploying embedded proxies and LDAP servers close to applications",
+    "Blueprints for declarative configuration-as-code",
+    "RBAC with fine-grained permissions for admin delegation",
+    "Directory Sync (SCIM, LDAP) for importing users from external directories",
+    "Social logins and federation sources (OAuth, SAML, LDAP, Kerberos, Plex, Telegram)",
+    "Enterprise edition with support, RAC (Remote Access Controller), and additional features"
+  ],
+  "publicApiSurface": [
+    "GET/POST /api/v3/core/users/ — User management",
+    "GET/POST /api/v3/core/groups/ — Group management",
+    "GET/POST /api/v3/flows/instances/ — Flow management",
+    "GET/POST /api/v3/policies/ — Policy management",
+    "GET/POST /api/v3/providers/oauth2/ — OAuth2 provider CRUD",
+    "GET/POST /api/v3/providers/saml/ — SAML provider CRUD",
+    "GET/POST /api/v3/providers/ldap/ — LDAP provider CRUD",
+    "GET/POST /api/v3/providers/proxy/ — Proxy provider CRUD",
+    "GET/POST /api/v3/sources/oauth/ — OAuth source management",
+    "GET/POST /api/v3/sources/saml/ — SAML source management",
+    "GET/POST /api/v3/sources/ldap/ — LDAP source management",
+    "GET/POST /api/v3/outposts/instances/ — Outpost management",
+    "GET/POST /api/v3/crypto/certificatekeypairs/ — Certificate management",
+    "GET /api/v3/admin/metrics/ — System metrics",
+    "GET /api/v3/events/logs/ — Event log access",
+    "POST /api/v3/core/tokens/ — API token management"
+  ]
+}

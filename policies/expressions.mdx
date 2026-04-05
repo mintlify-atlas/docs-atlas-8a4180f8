@@ -1,0 +1,559 @@
+---
+title: Expression policies
+description: Write Python expression policies in authentik — available context variables, helper functions, IP utilities, and practical examples.
+---
+
+Expression policies execute arbitrary Python code in a sandboxed environment to implement custom access control, data transformation, and flow logic. The policy passes when your code returns `True` and fails when it returns `False`.
+
+Expression policies are the most flexible policy type in authentik. They have access to the current user, the HTTP request, the flow context, GeoIP data, and a set of built-in helper functions.
+
+## Basic structure
+
+```python
+# The policy passes when this function returns True
+return True
+
+# The policy fails when this function returns False
+return False
+```
+
+A minimal MFA bypass example — only require MFA for a specific user:
+
+```python
+if request.context["pending_user"].username == "alice":
+    return True
+return False
+```
+
+## The policy sandbox
+
+Expression policies run in a restricted Python environment. The following standard library modules and built-ins are available:
+
+- `ip_address`, `ip_network` from `ipaddress`
+- `resolve_dns`, `reverse_dns` for DNS operations
+- `regex_match`, `regex_replace` for regular expressions
+- All `ak_*` helper functions documented below
+- `requests` (an HTTP session object)
+- `ak_logger` (a structured logger)
+
+Arbitrary `import` statements are not available in the sandbox. Use the `ak_*` helper functions to interact with authentik models. For model-level access that is not covered by helpers, contact the authentik community or consult the source.
+
+## Context variables
+
+### `request`
+
+A `PolicyRequest` object containing information about the current evaluation context.
+
+| Property | Type | Description |
+|---|---|---|
+| `request.user` | User | The user who initiated the request. In flow context, this is the session user and may differ from `pending_user` until a User Login stage runs. Use `context['pending_user']` instead in authentication flows. |
+| `request.http_request` | Django `HttpRequest` | The underlying HTTP request. Provides access to headers, method, GET/POST parameters, and session. See the [Django documentation](https://docs.djangoproject.com/en/stable/ref/request-response/#httprequest-objects). |
+| `request.obj` | Django model instance | The object the policy is being evaluated against. Only set when the policy runs against a specific model instance. |
+| `request.context` | Dictionary | Dynamic data from the current flow execution. See [flow context keys](#flow-context-keys) below. |
+
+<Warning>
+  In authentication flow policies, `request.user` is the session user — which may be anonymous if the user hasn't logged in yet. Use `request.context["pending_user"]` to access the user being authenticated. The Identification stage sets this value.
+</Warning>
+
+### `ak_client_ip`
+
+The client's IP address as a Python `ip_address` object. Set to `255.255.255.255` if no IP could be determined.
+
+```python
+# Check if the client is on a private network
+return ak_client_ip.is_private
+
+# Check if the client is in a specific subnet
+return ak_client_ip in ip_network("10.0.0.0/8")
+
+# Block a specific IP address
+if ak_client_ip == ip_address("192.168.1.100"):
+    ak_message("Access denied from this IP address.")
+    return False
+return True
+```
+
+### `ak_is_sso_flow`
+
+A boolean that is `True` when the policy is evaluated during a flow triggered by an external SSO source or application authorization.
+
+```python
+# Only allow SSO-initiated logins
+return ak_is_sso_flow
+```
+
+### `geoip`
+
+A dictionary with GeoIP data for the client IP address. Available when GeoIP is configured in authentik.
+
+| Key | Description |
+|---|---|
+| `continent` | Two-character continent code (e.g., `EU`, `NA`, `AS`, `OC`, `SA`, `AF`). |
+| `country` | Two-character [ISO 3166-1](https://en.wikipedia.org/wiki/ISO_3166-1) country code (e.g., `DE`, `US`). |
+| `lat` | Approximate latitude. |
+| `long` | Approximate longitude. |
+| `city` | City name. May be empty. |
+
+```python
+# Allow access only from the European continent
+return context["geoip"]["continent"] == "EU"
+
+# Block access from a specific country
+if context["geoip"]["country"] == "XX":
+    ak_message("Access from this country is not permitted.")
+    return False
+return True
+```
+
+### `asn`
+
+A dictionary with ASN (Autonomous System Number) data for the client IP.
+
+| Key | Description |
+|---|---|
+| `asn` | The ASN number (integer). |
+| `as_org` | The organization name registered to the ASN. |
+| `network` | The IP network range associated with this ASN record. |
+
+```python
+# Check if the client is on a specific ASN
+return context["asn"]["asn"] == 64496
+
+# Block cloud provider ASNs (example)
+blocked_orgs = ["AMAZON-02", "GOOGLE"]
+if context["asn"]["as_org"] in blocked_orgs:
+    return False
+return True
+```
+
+### `ak_logger`
+
+A [structlog](https://www.structlog.org/en/stable/api.html#structlog.BoundLogger) bound logger for writing log entries from within a policy.
+
+```python
+ak_logger.debug("Policy evaluation started", user=request.user.username)
+ak_logger.warning("Suspicious login attempt", ip=str(ak_client_ip))
+ak_logger.info("GeoIP data", country=context.get("geoip", {}).get("country"))
+```
+
+Log entries appear in authentik's system logs. Enable **Execution logging** on the policy to also log pass/fail outcomes.
+
+### `requests`
+
+A [requests](https://requests.readthedocs.io/en/latest/user/advanced/) `Session` object for making HTTP calls from within a policy.
+
+```python
+# Call an external API to check user access
+response = requests.get(
+    "https://api.example.com/check-access",
+    params={"user": request.user.username},
+    timeout=5,
+)
+return response.json().get("allowed", False)
+```
+
+## Flow context keys
+
+When a policy runs within a flow execution, every variable in the flow's context is accessible via `request.context` (also available as `context` directly for backward compatibility).
+
+### Common keys
+
+| Key | Type | Description |
+|---|---|---|
+| `context['pending_user']` | User | The user being authenticated or enrolled. Set by the Identification stage. |
+| `context['prompt_data']` | Dictionary | Data submitted by a Prompt stage. Keys match the `field_key` of each prompt field. |
+| `context['application']` | Application | The application the user is trying to access. Present during authorization flows. |
+| `context['source']` | Source | The external source being used for authentication or enrollment. |
+| `context['is_sso']` | Boolean | `True` when the flow was triggered by an SSO login or application authorization. |
+| `context['is_restored']` | Token | Set when the flow was resumed from a token link (e.g., an email verification link). |
+| `context['redirect']` | String | The URL the user will be redirected to after the flow completes. |
+| `context['flow_plan']` | FlowPlan | The current flow plan object. Use `context['flow_plan'].context` to read or write flow-level data. |
+
+### Authentication method keys
+
+Set by the Password stage and Authenticator Validation stage after successful authentication.
+
+| Key | Values | Description |
+|---|---|---|
+| `context['auth_method']` | `password`, `auth_mfa`, `auth_webauthn_pwl`, `jwt`, `app_password`, `ldap`, `mtls` | The authentication method used. |
+| `context['auth_method_args']` | Dictionary | Additional arguments. Content varies by `auth_method`. |
+
+```python
+# Only allow users who authenticated with a password (not app password or token)
+return context.get("auth_method") == "password"
+
+# Check if MFA was used during authentication
+if context.get("auth_method") == "auth_mfa":
+    return True
+# Also pass if passwordless WebAuthn was used
+if context.get("auth_method") == "auth_webauthn_pwl":
+    return True
+return False
+```
+
+### Writing to the flow context
+
+Expression policies can modify the flow context. This is useful for injecting stages, customizing prompt defaults, or passing data between stages.
+
+```python
+# Inject a stage into the flow plan
+from authentik.flows.models import in_memory_stage
+from authentik.stages.consent.stage import ConsentStageView
+
+plan = request.context["flow_plan"]
+plan.insert_stage(in_memory_stage(ConsentStageView))
+return True
+```
+
+```python
+# Set the consent header dynamically
+request.context["flow_plan"].context["consent_header"] = "Allow access to your profile data?"
+return True
+```
+
+```python
+# Override the email recipient for an Email stage
+request.context["flow_plan"].context["email"] = request.context["prompt_data"].get("email")
+return True
+```
+
+## Helper functions
+
+### `ak_message(message: str)`
+
+Adds a message visible to the end user. Use this to explain why a policy failed. Messages are shown even when the policy returns `False`.
+
+```python
+ak_message("Your account does not have access to this application. Contact your administrator.")
+return False
+```
+
+### `ak_is_group_member(user: User, **group_filters) -> bool`
+
+Returns `True` if `user` is a member of a group matching the provided filter keyword arguments.
+
+```python
+# Check group membership by name
+return ak_is_group_member(request.user, name="employees")
+
+# Check using a custom group attribute
+return ak_is_group_member(request.context["pending_user"], name="admin-group")
+```
+
+### `ak_user_by(**filters) -> Optional[User]`
+
+Fetches a user matching the provided Django ORM filter keyword arguments. Returns `None` if no user is found.
+
+```python
+# Look up a user by username
+other_user = ak_user_by(username="serviceaccount")
+if other_user:
+    return ak_is_group_member(other_user, name="allowed-group")
+return False
+
+# Look up a user by a custom attribute
+target = ak_user_by(attributes__department="engineering")
+```
+
+### `ak_user_has_authenticator(user: User, device_type: Optional[str] = None) -> bool`
+
+Returns `True` if the user has at least one fully confirmed authenticator device. Optionally filter by device type.
+
+| Device type | Description |
+|---|---|
+| `totp` | Time-based OTP devices |
+| `webauthn` | WebAuthn/FIDO2/passkey devices |
+| `duo` | Duo devices |
+| `static` | Static recovery code devices |
+
+```python
+# Require MFA only for users who have enrolled a device
+pending_user = request.context["pending_user"]
+if ak_user_has_authenticator(pending_user):
+    return True
+# No device enrolled — skip the MFA stage
+return False
+```
+
+```python
+# Check specifically for a WebAuthn device
+return ak_user_has_authenticator(request.context["pending_user"], device_type="webauthn")
+```
+
+### `ak_call_policy(name: str, **kwargs) -> PolicyResult`
+
+Calls another policy by name and returns its result. The current request is passed automatically. Use keyword arguments to add extra context.
+
+```python
+# Delegate to another policy
+result = ak_call_policy("corporate-network-check")
+return result.passing
+
+# Pass extra context to the sub-policy
+result = ak_call_policy("department-check", department="engineering")
+if not result.passing:
+    # result.messages contains any ak_message() calls from the sub-policy
+    for msg in result.messages:
+        ak_message(msg)
+return result.passing
+```
+
+### `ak_create_event(action: str, **kwargs) -> None`
+
+Creates an authentik event with a custom action name. Additional keyword arguments are saved in the event context.
+
+```python
+# Log a custom audit event
+ak_create_event("custom_access_denied", reason="outside_business_hours", user=request.user)
+return False
+```
+
+### `ak_create_jwt(user: User, provider: str, scopes: list[str], validity: str = "seconds=60") -> str | None`
+
+Creates a signed JWT for the specified user and OAuth2 provider. Requires an HTTP request in context.
+
+```python
+jwt = ak_create_jwt(
+    request.user,
+    "my-oauth2-provider",
+    ["openid", "profile", "email"],
+    validity="minutes=5"
+)
+if jwt:
+    request.context["flow_plan"].context["prompt_data"]["jwt"] = jwt
+return True
+```
+
+### `ak_send_email(address, subject, body=None, stage=None, template=None, context=None, cc=None, bcc=None) -> bool`
+
+Sends an email through authentik's email system. Provide either `body` (plain text or HTML string) or `template` (a template name), but not both.
+
+```python
+# Send a notification email when access is denied
+ak_send_email(
+    "security@example.com",
+    "Access denied alert",
+    body=f"User {request.user.username} was denied access from IP {ak_client_ip}."
+)
+return False
+```
+
+```python
+# Send a templated welcome email during enrollment
+ak_send_email(
+    request.context["pending_user"].email,
+    "Welcome to Example Corp",
+    template="email/welcome.html",
+    context={"username": request.context["pending_user"].username}
+)
+return True
+```
+
+### `regex_match(value: Any, regex: str) -> bool`
+
+Returns `True` if `value` matches the regular expression `regex`.
+
+```python
+# Only allow usernames that follow a corporate naming convention
+return regex_match(request.context["pending_user"].username, r'^[a-z]{2}\d{4}$')
+```
+
+### `regex_replace(value: Any, regex: str, repl: str) -> str`
+
+Replaces occurrences of `regex` in `value` with `repl` and returns the result.
+
+```python
+# Extract the local part of an email address
+local_part = regex_replace(request.user.email, r'(.+)@.+', r'\1')
+ak_logger.debug("Email local part", local_part=local_part)
+return True
+```
+
+### `list_flatten(value) -> Optional[Any]`
+
+Returns the first element of a list, `None` if the list is empty, or the value itself if it is not a list. Useful when working with LDAP attributes that may be single-valued or multi-valued.
+
+```python
+# Safely get a potentially list-valued attribute
+department = list_flatten(request.user.attributes.get("department", []))
+return department == "engineering"
+```
+
+## IP address utilities
+
+### `ip_address(addr: str) -> IPv4Address | IPv6Address`
+
+Parses a string into a Python `ip_address` object. Supports arithmetic comparisons and `in` checks against networks.
+
+```python
+return ip_address("192.168.1.1") in ip_network("192.168.0.0/16")
+```
+
+### `ip_network(network: str) -> IPv4Network | IPv6Network`
+
+Parses a CIDR string into a Python `ip_network` object.
+
+```python
+allowed_networks = [
+    ip_network("10.0.0.0/8"),
+    ip_network("172.16.0.0/12"),
+    ip_network("192.168.0.0/16"),
+]
+if any(ak_client_ip in net for net in allowed_networks):
+    return True
+ak_message("Access is only allowed from the internal network.")
+return False
+```
+
+### `resolve_dns(hostname: str, ip_version: Optional[int] = None) -> list`
+
+Resolves a hostname to a list of IP addresses. Optionally filter to IPv4 (`ip_version=4`) or IPv6 (`ip_version=6`). Results are cached in memory for up to 3 minutes (last 32 unique queries).
+
+```python
+# Check if the client IP resolves to a corporate hostname
+addresses = resolve_dns("vpn.example.com", 4)
+return ak_client_ip in [ip_address(a) for a in addresses]
+```
+
+### `reverse_dns(addr: str) -> str`
+
+Performs a reverse DNS lookup on the given IP address. Returns the original IP if no PTR record is found.
+
+```python
+hostname = reverse_dns(str(ak_client_ip))
+return hostname.endswith(".example.com")
+```
+
+## Practical examples
+
+### Restrict access to business hours
+
+```python
+from datetime import datetime, time
+
+now = datetime.now()
+business_start = time(8, 0)
+business_end = time(18, 0)
+
+# Monday = 0, Friday = 4
+if now.weekday() > 4:
+    ak_message("Access is only allowed on weekdays.")
+    return False
+
+if not (business_start <= now.time() <= business_end):
+    ak_message("Access is only allowed between 08:00 and 18:00.")
+    return False
+
+return True
+```
+
+### Require MFA for users not on the corporate network
+
+```python
+corporate_network = ip_network("10.10.0.0/16")
+
+if ak_client_ip in corporate_network:
+    # On the corporate network — skip MFA
+    return False
+
+# Off-network — require MFA
+return True
+```
+
+### Allow enrollment only for invited users
+
+```python
+# Check if the user arrived via an invitation link
+if not request.context.get("invitation_in_effect", False):
+    ak_message("An invitation is required to create an account.")
+    return False
+return True
+```
+
+### Dynamically assign users to groups based on email domain
+
+```python
+from authentik.core.models import Group
+
+user = request.context["pending_user"]
+domain = user.email.split("@")[-1] if "@" in user.email else ""
+
+if domain == "partner.example.com":
+    group, _ = Group.objects.get_or_create(name="partners")
+    request.context["flow_plan"].context["groups"] = [group]
+elif domain == "example.com":
+    group, _ = Group.objects.get_or_create(name="employees")
+    request.context["flow_plan"].context["groups"] = [group]
+else:
+    ak_message("Only example.com and partner.example.com email addresses are allowed.")
+    return False
+
+return True
+```
+
+### Skip password stage for users with a WebAuthn passkey
+
+```python
+from authentik.stages.authenticator_webauthn.models import WebAuthnDevice
+
+pending_user = request.context.get("pending_user")
+if not pending_user:
+    return False
+
+has_passkey = WebAuthnDevice.objects.filter(user=pending_user, confirmed=True).exists()
+# Return True to show the password stage, False to skip it
+return not has_passkey
+```
+
+### Source switching based on email domain
+
+```python
+# Redirect users from a specific domain to an external IdP source
+user_identifier = request.context.get("pending_user_identifier", "")
+
+if user_identifier.endswith("@federated.example.com"):
+    request.context["flow_plan"].context["redirect_stage_target"] = "ak-flow://federated-login"
+    return True
+
+return True
+```
+
+### Log and deny access from Tor exit nodes
+
+```python
+# Use an external API to check if the client IP is a known Tor exit node
+try:
+    response = requests.get(
+        f"https://check.torproject.org/api/ip/{ak_client_ip}",
+        timeout=3,
+    )
+    data = response.json()
+    if data.get("IsTor", False):
+        ak_create_event("tor_login_attempt", ip=str(ak_client_ip), user=request.user)
+        ak_message("Access from anonymizing networks is not permitted.")
+        return False
+except Exception:
+    # If the check fails, allow access (fail open) and log the error
+    ak_logger.warning("Tor check failed", ip=str(ak_client_ip))
+
+return True
+```
+
+## Debugging expression policies
+
+1. Enable **Execution logging** on the policy to see all evaluations in the event log.
+2. Use `ak_logger.debug(...)` to emit structured log entries with variable values.
+3. Use the [Flow Inspector](/flows/overview#flow-inspector) to inspect the flow context at each stage and verify that the variables your policy depends on are set correctly.
+4. Use `ak_message(...)` to surface diagnostic information to the end user during testing (remove before going to production).
+
+```python
+# Debug pattern: log everything and always pass
+ak_logger.debug(
+    "Policy debug",
+    user=str(request.user),
+    pending_user=str(request.context.get("pending_user")),
+    auth_method=request.context.get("auth_method"),
+    client_ip=str(ak_client_ip),
+)
+return True
+```

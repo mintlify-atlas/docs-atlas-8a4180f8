@@ -1,0 +1,339 @@
+---
+title: REST API overview
+description: Authenticate with the authentik REST API using API tokens or session cookies, explore available endpoints, and handle pagination and errors.
+---
+
+authentik exposes a fully-featured REST API at `/api/v3`. Every action available in the Admin interface is backed by this API, which means you can automate anything you can do manually.
+
+The OpenAPI 3.0 schema is served at `/api/v3/schema/` on your instance. You can also browse the interactive API explorer at `/api/v3/schema/swagger-ui/`.
+
+<Note>
+  All API paths in this document use `/api/v3` as the base. The version string (`v3`) will not change between minor authentik releases — it refers to the API generation, not the authentik release version.
+</Note>
+
+## Authentication
+
+The API supports two authentication methods: **API tokens** and **session cookies**. API tokens are recommended for programmatic access and automation.
+
+### API tokens
+
+API tokens authenticate requests using the `Authorization: Bearer <token>` header. Tokens are scoped to a user and carry that user's permissions.
+
+<Steps>
+  <Step title="Open the Admin interface">
+    Log in to authentik and navigate to the **Admin interface**.
+  </Step>
+  <Step title="Create a token">
+    Go to **Directory > Tokens and App passwords** and click **Create**.
+
+    Set the following fields:
+
+    - **Identifier**: a unique machine-readable name (e.g. `my-automation-token`)
+    - **User**: the authentik user that this token authenticates as
+    - **Intent**: set to **API Token**
+    - **Expiring**: optionally enable expiry and set an expiration date
+  </Step>
+  <Step title="Copy the token key">
+    After creating the token, click the **copy** icon (or the **View** action) to reveal the token key. Store it securely — authentik does not display it again after you navigate away.
+  </Step>
+  <Step title="Use the token in requests">
+    Pass the token in the `Authorization` header of every API request:
+
+    ```bash
+    Authorization: Bearer <your-token-key>
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  API tokens carry the full permissions of the associated user. Use a dedicated service account user with only the permissions your automation requires.
+</Warning>
+
+### Session authentication
+
+Requests made from an active browser session (e.g. from the authentik web interface itself) are authenticated automatically via a session cookie. This method is suitable for browser-based integrations but is not recommended for server-to-server calls.
+
+## Base URL
+
+All API paths are relative to your authentik instance root:
+
+```
+https://authentik.example.com/api/v3
+```
+
+Replace `authentik.example.com` with your instance hostname. For self-hosted Docker installations, this is typically the same hostname you configured in the `AUTHENTIK_HOST` environment variable.
+
+## OpenAPI schema
+
+The machine-readable OpenAPI 3.0 schema is available at:
+
+| URL | Description |
+|-----|-------------|
+| `/api/v3/schema/` | Raw OpenAPI YAML schema |
+| `/api/v3/schema/swagger-ui/` | Interactive Swagger UI browser |
+| `/api/v3/schema/redoc/` | ReDoc documentation browser |
+
+The schema also ships with the authentik source repository at `schema.yml`.
+
+## Pagination
+
+List endpoints return a paginated response envelope. The envelope has two top-level keys: `pagination` and `results`.
+
+```json
+{
+  "pagination": {
+    "next": 2,
+    "previous": 0,
+    "count": 150,
+    "current": 1,
+    "total_pages": 6,
+    "start_index": 1,
+    "end_index": 25
+  },
+  "results": [...]
+}
+```
+
+<ResponseField name="pagination.count" type="number" required>
+  Total number of objects across all pages.
+</ResponseField>
+
+<ResponseField name="pagination.current" type="number" required>
+  The current page number (1-indexed).
+</ResponseField>
+
+<ResponseField name="pagination.total_pages" type="number" required>
+  Total number of pages.
+</ResponseField>
+
+<ResponseField name="pagination.next" type="number" required>
+  Next page number, or `0` if this is the last page.
+</ResponseField>
+
+<ResponseField name="pagination.previous" type="number" required>
+  Previous page number, or `0` if this is the first page.
+</ResponseField>
+
+Use the `page` and `page_size` query parameters to navigate pages:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `page` | integer | Page number to retrieve (default: `1`) |
+| `page_size` | integer | Number of results per page |
+| `ordering` | string | Field name to sort by; prefix with `-` for descending order |
+| `search` | string | Free-text search term applied across searchable fields |
+
+## Error responses
+
+The API uses standard HTTP status codes. Error response bodies follow one of two schemas.
+
+**Validation error** (`400`):
+
+```json
+{
+  "username": ["This field is required."],
+  "email": ["Enter a valid email address."]
+}
+```
+
+**Generic error** (`403`, `404`, `500`):
+
+```json
+{
+  "detail": "You do not have permission to perform this action."
+}
+```
+
+## Common endpoints with examples
+
+### List users
+
+<CodeGroup>
+
+```bash curl
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/users/"
+```
+
+```python Python
+import requests
+
+headers = {"Authorization": "Bearer <token>"}
+resp = requests.get(
+    "https://authentik.example.com/api/v3/core/users/",
+    headers=headers,
+)
+resp.raise_for_status()
+data = resp.json()
+print(f"Total users: {data['pagination']['count']}")
+for user in data["results"]:
+    print(user["username"])
+```
+
+</CodeGroup>
+
+### Get a single user
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/users/1/"
+```
+
+Response:
+
+```json
+{
+  "pk": 1,
+  "username": "akadmin",
+  "name": "authentik Default Admin",
+  "email": "admin@example.com",
+  "is_active": true,
+  "is_superuser": true,
+  "groups": [],
+  "avatar": "https://authentik.example.com/avatar/akadmin",
+  "uid": "..."
+}
+```
+
+### Search users
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/users/?search=alice"
+```
+
+### Create a user
+
+<CodeGroup>
+
+```bash curl
+curl -s -X POST \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"username": "alice", "name": "Alice Smith", "email": "alice@example.com", "is_active": true}' \
+  "https://authentik.example.com/api/v3/core/users/"
+```
+
+```python Python
+import requests
+
+headers = {
+    "Authorization": "Bearer <token>",
+    "Content-Type": "application/json",
+}
+payload = {
+    "username": "alice",
+    "name": "Alice Smith",
+    "email": "alice@example.com",
+    "is_active": True,
+}
+resp = requests.post(
+    "https://authentik.example.com/api/v3/core/users/",
+    json=payload,
+    headers=headers,
+)
+resp.raise_for_status()
+print(resp.json()["pk"])
+```
+
+</CodeGroup>
+
+### Set a user's password
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "new-secure-password"}' \
+  "https://authentik.example.com/api/v3/core/users/42/set_password/"
+```
+
+### List groups
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/groups/"
+```
+
+### Add a user to a group
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"pk": 42}' \
+  "https://authentik.example.com/api/v3/core/groups/<group-uuid>/add_user/"
+```
+
+### List applications
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/applications/"
+```
+
+### Check application access for a user
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/applications/my-app/check_access/?for_user=42"
+```
+
+### List API tokens
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/tokens/?intent=api"
+```
+
+### Create an API token via the API
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"identifier": "ci-token", "user": 42, "intent": "api", "expiring": false}' \
+  "https://authentik.example.com/api/v3/core/tokens/"
+```
+
+### View token key
+
+Retrieve the plaintext key of a token (requires the `secret_key` permission):
+
+```bash
+curl -s \
+  -H "Authorization: Bearer <token>" \
+  "https://authentik.example.com/api/v3/core/tokens/ci-token/view_key/"
+```
+
+Response:
+
+```json
+{
+  "key": "the-actual-token-value"
+}
+```
+
+## Endpoint reference
+
+| Resource | List / Create | Retrieve / Update / Delete |
+|----------|---------------|---------------------------|
+| Users | `GET/POST /api/v3/core/users/` | `GET/PATCH/DELETE /api/v3/core/users/{id}/` |
+| Groups | `GET/POST /api/v3/core/groups/` | `GET/PATCH/DELETE /api/v3/core/groups/{group_uuid}/` |
+| Applications | `GET/POST /api/v3/core/applications/` | `GET/PATCH/DELETE /api/v3/core/applications/{slug}/` |
+| Tokens | `GET/POST /api/v3/core/tokens/` | `GET/PATCH/DELETE /api/v3/core/tokens/{identifier}/` |
+| Flows | `GET/POST /api/v3/flows/instances/` | `GET/PATCH/DELETE /api/v3/flows/instances/{slug}/` |
+| Blueprints | `GET/POST /api/v3/managed/blueprints/` | `GET/PATCH/DELETE /api/v3/managed/blueprints/{instance_uuid}/` |
+| Providers | `GET /api/v3/providers/all/` | — |
+| Events | `GET /api/v3/events/events/` | `GET /api/v3/events/events/{event_uuid}/` |
+
+<Tip>
+  The full list of endpoints with request/response schemas is available in the interactive Swagger UI at `/api/v3/schema/swagger-ui/` on your authentik instance.
+</Tip>

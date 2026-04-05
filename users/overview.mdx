@@ -1,0 +1,260 @@
+---
+title: Users
+description: Manage the full user lifecycle in authentik — create users, understand user types, manage attributes and tokens, impersonate users, and handle password recovery.
+---
+
+authentik stores and manages users with fine-grained control over their lifecycle, session data, group membership, role assignment, and credentials. This page covers the core concepts and operations for working with users.
+
+## User types
+
+Every authentik user has a `type` field that determines how it is treated for licensing, routing, and permissions.
+
+| Type | Value | Description |
+|---|---|---|
+| Internal | `internal` | Regular employees or members who authenticate to internal tools |
+| External | `external` | Partners, customers, or other users accessing externally-facing apps |
+| Service account | `service_account` | User-created accounts for automated processes and integrations |
+| Internal service account | `internal_service_account` | System-managed accounts created automatically (e.g. outpost users) |
+
+<Note>
+Enterprise licenses track internal and external users separately. Service accounts and internal service accounts do not consume license seats.
+</Note>
+
+## User object properties
+
+The `User` model exposes the following fields. Read-only fields cannot be set directly.
+
+| Property | Type | Description |
+|---|---|---|
+| `username` | string | Unique username across the entire instance (max 150 chars) |
+| `name` | string | Display name shown in UIs and tokens |
+| `email` | string | Email address; used by email stages and notifications |
+| `uid` | string | Globally unique identifier derived from the user ID and secret key. Read-only |
+| `uuid` | UUID | Stable UUID, distinct from the numeric primary key. Read-only |
+| `is_active` | boolean | When false, authentication is blocked |
+| `is_staff` | boolean | Mirrors `is_superuser`; true when the user belongs to a superuser group |
+| `date_joined` | datetime | Account creation timestamp. Read-only |
+| `password_change_date` | datetime | Timestamp of the last password change. Read-only |
+| `path` | string | Organizational path (e.g. `users/engineering`). Defaults to `users` |
+| `type` | string | One of the four user types above |
+| `attributes` | JSON | Arbitrary key-value store; see [Attributes](#user-attributes) |
+| `groups` | queryset | Direct group memberships |
+| `roles` | queryset | Directly assigned roles |
+
+You can also call these methods on a user object inside policies and property mappings:
+
+```python
+# All direct groups
+user.groups.all()
+
+# All groups, including parent groups inherited through hierarchy
+user.all_groups()
+
+# Merged attributes from all groups and the user's own attributes
+user.group_attributes()
+
+# All roles, including those inherited from groups
+user.all_roles()
+```
+
+## Create a user
+
+<Steps>
+  <Step title="Open the Admin interface">
+    Navigate to **Directory** > **Users** in the left sidebar.
+  </Step>
+  <Step title="Select a folder (optional)">
+    In the **User folders** area, select the folder where you want to create the user. The **Path** field will be pre-populated.
+  </Step>
+  <Step title="Click Create">
+    Click **Create** for a default user. Fill in the required and optional fields:
+
+    **Required**
+    - **Username** — Must be unique across all user folders.
+    - **Path** — Defaults to the selected folder.
+
+    **Optional**
+    - **Name** — Display name.
+    - **Email** — Used for email stages and notifications.
+    - **Is active** — Deselect to create the account in a disabled state.
+    - **Attributes** — Initial custom attributes in YAML or JSON.
+  </Step>
+  <Step title="Save">
+    Click **Create**. A confirmation appears and the new user is listed immediately.
+  </Step>
+</Steps>
+
+<Note>
+To automate user creation, use the Invitation stage in a flow, the `user_write` stage, or the [Users API](/developer/api-overview).
+</Note>
+
+## User paths
+
+Paths organize users into logical folders. They appear as a directory hierarchy in the Admin interface (for example, `users/external` or `users/internal/engineering`). Paths are purely organizational — they do not affect permissions, group memberships, or any other behavior.
+
+- Paths may not start or end with a slash.
+- Any character is valid within a path segment.
+- The system prefix `goauthentik.io` is reserved. For example, service accounts are placed under `goauthentik.io/service-accounts`.
+
+## User attributes
+
+The `attributes` field is a free-form JSON/YAML dictionary. In addition to custom keys, authentik recognizes the following well-known attribute flags:
+
+<AccordionGroup>
+  <Accordion title="goauthentik.io/user/can-change-username">
+    When set to `false`, prevents the user from changing their own username in the User interface.
+
+    ```yaml
+    goauthentik.io/user/can-change-username: false
+    ```
+  </Accordion>
+  <Accordion title="goauthentik.io/user/can-change-name">
+    When set to `false`, prevents the user from changing their display name.
+
+    ```yaml
+    goauthentik.io/user/can-change-name: false
+    ```
+  </Accordion>
+  <Accordion title="goauthentik.io/user/can-change-email">
+    When set to `false`, prevents the user from changing their email address.
+
+    ```yaml
+    goauthentik.io/user/can-change-email: false
+    ```
+  </Accordion>
+  <Accordion title="goauthentik.io/user/token-expires">
+    When set to `false`, tokens created by the user will not expire. Does not apply to superusers.
+
+    ```yaml
+    goauthentik.io/user/token-expires: false
+    ```
+  </Accordion>
+  <Accordion title="goauthentik.io/user/token-maximum-lifetime">
+    Sets the maximum lifetime for user-created tokens. Only takes effect when `token-expires` is `true`.
+
+    Format: `days=10;hours=1;minute=3;seconds=5`
+
+    ```yaml
+    goauthentik.io/user/token-maximum-lifetime: "days=30;hours=0"
+    ```
+  </Accordion>
+  <Accordion title="goauthentik.io/user/debug">
+    When set, shows the user a detailed breakdown of access decisions — useful when troubleshooting policy failures.
+
+    ```yaml
+    goauthentik.io/user/debug: true
+    ```
+  </Accordion>
+  <Accordion title="additionalHeaders (Proxy Provider only)">
+    Forwards extra HTTP headers to upstream applications via the Proxy Provider. Each key becomes a request header.
+
+    ```yaml
+    additionalHeaders:
+        REMOTE-USER: joe.smith
+        REMOTE-EMAIL: joe@jsmith.com
+        REMOTE-NAME: Joseph
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Tokens
+
+Users can create API tokens for programmatic access. By default, tokens expire based on the system-wide default duration (configurable per tenant). Use the `goauthentik.io/user/token-expires` and `goauthentik.io/user/token-maximum-lifetime` attributes to override this behavior for specific users.
+
+To manage a user's tokens, navigate to the user's detail page and click the **OAuth Refresh Tokens** tab.
+
+## Impersonation
+
+Admins can temporarily assume the identity of any user to debug issues or validate behavior.
+
+<Steps>
+  <Step title="Go to the user's detail page">
+    Navigate to **Directory** > **Users** and click the user's name.
+  </Step>
+  <Step title="Click Impersonate">
+    On the **Overview** tab, under **Actions**, click **Impersonate**.
+  </Step>
+  <Step title="Provide a reason">
+    Enter a reason for the impersonation at the prompt, then click **Impersonate**. The reason is recorded in the event log.
+  </Step>
+</Steps>
+
+<Note>
+Impersonation can be globally enabled or disabled in **System** > **Settings**. Requiring a reason can also be configured there. By default, impersonation is enabled and a reason is not required.
+</Note>
+
+## Password management
+
+### Admin resets a user's password
+
+1. Navigate to **Directory** > **Users**.
+2. Click the user's name, or click the chevron beside the name to expand options.
+3. Click **Reset password** and set the new value.
+
+### User resets their own password
+
+If a recovery flow is configured and set as the **Default recovery flow** for the active brand, users can reset their password from the User interface.
+
+### Send a recovery link
+
+<Steps>
+  <Step title="Configure a recovery flow">
+    Import or create a recovery flow (for example, using the `default-recovery-flow` blueprint). Then set it as the **Recovery flow** under **System** > **Brands** > (active brand) > **Default flows**.
+  </Step>
+  <Step title="Generate the link">
+    Navigate to **Directory** > **Users**, click the user's name, and click **Create recovery link**. Copy the link from the pop-up and send it directly to the user.
+  </Step>
+  <Step title="Or send by email">
+    If the recovery flow includes an Email stage and email is configured, click **Email recovery link** instead. The link is sent asynchronously.
+  </Step>
+</Steps>
+
+## Deactivating and deleting users
+
+<Tabs>
+  <Tab title="Deactivate">
+    Deactivation preserves all identity data but immediately revokes active sessions and blocks authentication.
+
+    1. In the user list or detail page, click **Deactivate**.
+    2. Confirm the change.
+
+    Reactivate by following the same steps.
+  </Tab>
+  <Tab title="Delete">
+    <Warning>
+      Deletion is permanent. Consider deactivating the account instead if you may need to recover identity data.
+    </Warning>
+
+    1. In the user list, select one or more users.
+    2. Click **Delete** at the top right.
+    3. Confirm the deletion.
+  </Tab>
+</Tabs>
+
+## Searching users
+
+The **Directory** > **Users** search bar supports structured queries. Use the auto-complete or enter queries directly.
+
+| Searchable field | Example |
+|---|---|
+| `username` | `username = "alice"` |
+| `email` | `email = "alice@example.com"` |
+| `is_active` | `is_active = False` |
+| `type` | `type = "external"` |
+| `path` | `path startswith "users/external"` |
+| `attributes` | `attribute.department = "engineering"` |
+
+Available operators: `=`, `!=`, `~`, `!~`, `startswith`, `not startswith`, `endswith`, `not endswith`, `in`, `not in`.
+
+## Export users
+
+<Note>
+Exporting users is an Enterprise feature.
+</Note>
+
+1. Navigate to **Directory** > **Users** and click **Export**.
+2. Set a search query and ordering for the export.
+3. Click **Export** and confirm.
+4. The export runs in the background. When ready, a notification appears with a **Download** link.
+
+Past exports can be reviewed, downloaded, or deleted from **Events** > **Data Exports**.

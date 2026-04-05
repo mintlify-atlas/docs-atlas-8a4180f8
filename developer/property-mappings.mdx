@@ -1,0 +1,446 @@
+---
+title: Property mappings
+description: Map authentik user and group attributes to external systems using Python expressions. Covers SAML attribute mappings, OAuth2 scope mappings, LDAP source mappings, and SCIM mappings.
+---
+
+Property mappings control what information authentik passes to external applications and directories. Each mapping is a Python expression that runs at authentication or synchronization time and returns a value in the format expected by the provider.
+
+Mappings are created and managed in **Customization > Property Mappings** in the Admin interface.
+
+## How expressions work
+
+A property mapping expression is a Python snippet that can access the current user, request, and provider context. The expression must return a value appropriate for the mapping type:
+
+- Returning `None` skips the mapping (the attribute is not included in the response).
+- Raising `SkipObject` skips the entire object during synchronization.
+
+### Available variables
+
+| Variable | Type | Description |
+|----------|------|-------------|
+| `request` | `HttpRequest` | The current HTTP request. May be `None` when no request context is available. |
+| `user` | `User` | The current user. May be `None`. |
+| `ak_logger` | `BoundLogger` | structlog logger for debugging expressions. |
+| `requests` | `Session` | A `requests` library session for making HTTP calls. |
+
+### Built-in functions
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `regex_match(value, regex)` | `bool` | Check if `value` matches the regular expression `regex`. |
+| `regex_replace(value, regex, repl)` | `str` | Replace matches of `regex` in `value` with `repl`. |
+| `list_flatten(value)` | `Any` | Return the first element of a list, `None` for empty lists, or the input if not a list. |
+| `ak_is_group_member(user, **filters)` | `bool` | Check if `user` is a member of a group matching the keyword filters. |
+| `ak_user_by(**filters)` | `User \| None` | Fetch a user matching the keyword filters. |
+| `ak_user_has_authenticator(user, device_type=None)` | `bool` | Check if `user` has an enrolled MFA device. |
+| `ak_call_policy(name, **kwargs)` | `PolicyResult` | Evaluate another policy by name. |
+| `ak_create_event(action, **kwargs)` | `None` | Create an audit event. |
+| `ip_address(addr)` | `IPv4Address \| IPv6Address` | Parse an IP address for comparison or subnet checks. |
+| `ip_network(network)` | `IPv4Network \| IPv6Network` | Parse a CIDR network for subnet checks. |
+
+### Accessing user attributes
+
+```python
+# Built-in fields
+request.user.username      # string
+request.user.email         # string
+request.user.name          # string (full name)
+request.user.pk            # integer (database ID)
+request.user.is_active     # bool
+request.user.is_superuser  # bool
+request.user.groups.all()  # queryset of Group objects
+
+# Custom attributes (stored as JSON)
+request.user.attributes.get("department", "")
+request.user.attributes.get("cost_center")
+```
+
+## SAML property mappings
+
+SAML property mappings embed attributes into the SAML assertion sent to the service provider. Each mapping corresponds to one SAML attribute.
+
+### Mapping fields
+
+<ParamField body="Name" type="string" required>
+  Human-readable name shown in the Admin interface.
+</ParamField>
+
+<ParamField body="SAML Attribute Name" type="string" required>
+  The XML attribute name included in the SAML assertion. Use URN-style names for compatibility with Active Directory-aware applications (e.g. `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress`).
+</ParamField>
+
+<ParamField body="Expression" type="string" required>
+  Python expression returning the attribute value. Can return a single value or `yield` multiple values to produce a multi-valued attribute.
+</ParamField>
+
+### Built-in SAML mappings
+
+authentik ships these mappings by default:
+
+| Mapping name | SAML attribute name | Default expression |
+|---|---|---|
+| authentik default SAML Mapping: UPN | `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn` | `request.user.attributes.get('upn', request.user.email)` |
+| authentik default SAML Mapping: Name | `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name` | `request.user.name` |
+| authentik default SAML Mapping: Email | `http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress` | `request.user.email` |
+| authentik default SAML Mapping: Username | `http://schemas.goauthentik.io/2021/02/saml/username` | `request.user.username` |
+| authentik default SAML Mapping: User ID | `http://schemas.goauthentik.io/2021/02/saml/uid` | `request.user.pk` |
+| authentik default SAML Mapping: Groups | `http://schemas.xmlsoap.org/claims/Group` | yields each group name |
+| authentik default SAML Mapping: WindowsAccountname (Username) | `http://schemas.microsoft.com/ws/2008/06/identity/claims/windowsaccountname` | `request.user.username` |
+
+### Custom SAML mapping examples
+
+**Map a custom user attribute as a SAML attribute:**
+
+```python
+# Returns a custom attribute stored on the user, or an empty string
+return request.user.attributes.get("department", "")
+```
+
+**Return groups as a multi-valued attribute:**
+
+```python
+for group in request.user.groups.all():
+    yield group.name
+```
+
+**Conditional attribute — only include if the user is in the admins group:**
+
+```python
+if ak_is_group_member(request.user, name="admins"):
+    return "admin"
+return None
+```
+
+**Combine first and last name from custom attributes:**
+
+```python
+first = request.user.attributes.get("given_name", "")
+last = request.user.attributes.get("family_name", "")
+return f"{first} {last}".strip() or request.user.name
+```
+
+## OAuth2 scope mappings
+
+Scope mappings control what claims are included in OAuth2 access tokens and OIDC ID tokens when a specific scope is requested. Each scope mapping handles one scope name and returns a dictionary of claims.
+
+### Mapping fields
+
+<ParamField body="Scope name" type="string" required>
+  The OAuth2 scope string that triggers this mapping (e.g. `openid`, `profile`, `email`).
+</ParamField>
+
+<ParamField body="Description" type="string">
+  Shown to users on the consent screen when explicit consent is configured.
+</ParamField>
+
+<ParamField body="Expression" type="string" required>
+  Python expression returning a dictionary of claims to add to the token. Returning `None` or an empty dict adds no claims.
+</ParamField>
+
+### Built-in scope mappings
+
+| Scope | Claims added |
+|-------|-------------|
+| `openid` | None (required by spec; grants the ID token) |
+| `email` | `email`, `email_verified` |
+| `profile` | `name`, `given_name`, `preferred_username`, `nickname`, `groups` |
+| `offline_access` | None (grants a refresh token) |
+| `entitlements` | `entitlements`, `roles` |
+| `goauthentik.io/api` | None (grants API access on behalf of the user) |
+
+### Built-in scope mapping expressions
+
+**`email` scope:**
+
+```python
+return {
+    "email": request.user.email,
+    "email_verified": False,
+}
+```
+
+<Note>
+  authentik sets `email_verified` to `False` by default because it has no way to confirm whether an email address has been verified. Some applications require `email_verified: true` to authenticate users. Override this in a custom mapping only if you have verified the addresses through another mechanism.
+</Note>
+
+**`profile` scope:**
+
+```python
+return {
+    "name": request.user.name,
+    "given_name": request.user.name,
+    "preferred_username": request.user.username,
+    "nickname": request.user.username,
+    "groups": [group.name for group in request.user.groups.all()],
+}
+```
+
+**`entitlements` scope:**
+
+```python
+entitlements = [
+    entitlement.name
+    for entitlement in request.user.app_entitlements(provider.application)
+]
+return {
+    "entitlements": entitlements,
+    "roles": entitlements,
+}
+```
+
+### Custom scope mapping examples
+
+**Add a custom `department` claim to a new `department` scope:**
+
+```python
+return {
+    "department": request.user.attributes.get("department"),
+    "cost_center": request.user.attributes.get("cost_center"),
+}
+```
+
+**Extend the `profile` scope to include a user's manager from custom attributes:**
+
+```python
+return {
+    "name": request.user.name,
+    "given_name": request.user.name,
+    "preferred_username": request.user.username,
+    "nickname": request.user.username,
+    "groups": [group.name for group in request.user.groups.all()],
+    "manager": request.user.attributes.get("manager_username"),
+}
+```
+
+**Add a role claim based on group membership:**
+
+```python
+roles = []
+if ak_is_group_member(request.user, name="admins"):
+    roles.append("admin")
+if ak_is_group_member(request.user, name="editors"):
+    roles.append("editor")
+return {"roles": roles}
+```
+
+## LDAP source property mappings
+
+LDAP source property mappings run when authentik synchronizes users from an LDAP directory. Each mapping reads one or more LDAP attributes and returns a dictionary that is merged into the authentik user's attributes.
+
+The `ldap` variable contains the raw LDAP object as a dictionary of attribute names to values.
+
+### Mapping fields
+
+<ParamField body="Expression" type="string" required>
+  Python expression that receives the `ldap` dictionary and returns a dictionary of authentik user fields or attributes to set.
+</ParamField>
+
+### Available variables in LDAP mappings
+
+| Variable | Type | Description |
+|----------|------|-------------|
+| `ldap` | `dict` | Raw LDAP object attributes. Values are typically lists. |
+| `dn` | `str` | Distinguished name of the LDAP object being synchronized. |
+| `source` | `LDAPSource` | The LDAP source being synchronized. |
+
+### Built-in LDAP source mappings
+
+**Map `displayName` to the authentik user's name:**
+
+```python
+return {
+    "name": ldap.get("name"),
+}
+```
+
+**Map `mail` to the user's email:**
+
+```python
+return {
+    "email": ldap.get("mail"),
+}
+```
+
+**Active Directory: map `sAMAccountName` to username:**
+
+```python
+return {
+    "username": ldap.get("sAMAccountName"),
+}
+```
+
+**Active Directory: store `userPrincipalName` as a custom attribute:**
+
+```python
+return {
+    "attributes": {
+        "upn": list_flatten(ldap.get("userPrincipalName")),
+    },
+}
+```
+
+**OpenLDAP: map `uid` to username:**
+
+```python
+return {
+    "username": ldap.get("uid"),
+}
+```
+
+**Derive the user path from the LDAP distinguished name:**
+
+```python
+path_elements = []
+for pair in dn.split(","):
+    attr, _, value = pair.partition("=")
+    if attr.lower() in ["cn", "dc"]:
+        continue
+    path_elements.append(value)
+path_elements.reverse()
+
+path = source.get_user_path()
+if len(path_elements) > 0:
+    path = f"{path}/{'/'.join(path_elements)}"
+return {"path": path}
+```
+
+### Custom LDAP mapping examples
+
+**Map a custom LDAP attribute to a custom user attribute:**
+
+```python
+return {
+    "attributes": {
+        "department": list_flatten(ldap.get("department")),
+        "employee_id": list_flatten(ldap.get("employeeID")),
+    },
+}
+```
+
+**Normalize a username to lowercase:**
+
+```python
+username = ldap.get("sAMAccountName")
+if username:
+    return {"username": list_flatten(username).lower()}
+return None
+```
+
+## SCIM mappings
+
+SCIM mappings control the data sent to SCIM-enabled services (such as Okta, Azure AD, and others) when provisioning users and groups. There are two types of SCIM mapping: **user mappings** and **group mappings**.
+
+The `request.user` variable refers to the user being provisioned. The `group` variable refers to the group being provisioned in group mappings.
+
+### Built-in SCIM user mapping
+
+```python
+givenName, familyName = request.user.name, " "
+formatted = request.user.name + " "
+if " " in request.user.name:
+    givenName, _, familyName = request.user.name.partition(" ")
+    formatted = request.user.name
+
+avatar = request.user.avatar
+photos = None
+if "://" in avatar:
+    photos = [{"value": avatar, "type": "photo"}]
+
+locale = request.user.locale()
+if locale == "":
+    locale = None
+
+emails = []
+if request.user.email != "":
+    emails = [{
+        "value": request.user.email,
+        "type": "other",
+        "primary": True,
+    }]
+
+return {
+    "userName": request.user.username,
+    "name": {
+        "formatted": formatted,
+        "givenName": givenName,
+        "familyName": familyName,
+    },
+    "displayName": request.user.name,
+    "photos": photos,
+    "locale": locale,
+    "active": request.user.is_active,
+    "emails": emails,
+}
+```
+
+### Built-in SCIM group mapping
+
+```python
+return {
+    "displayName": group.name,
+}
+```
+
+### Custom SCIM mapping examples
+
+**Add a custom extension schema with department information:**
+
+```python
+emails = []
+if request.user.email:
+    emails = [{"value": request.user.email, "type": "work", "primary": True}]
+
+return {
+    "userName": request.user.username,
+    "displayName": request.user.name,
+    "active": request.user.is_active,
+    "emails": emails,
+    "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+        "department": request.user.attributes.get("department"),
+        "employeeNumber": request.user.attributes.get("employee_id"),
+    },
+}
+```
+
+## Skipping objects during synchronization
+
+To prevent a specific user or group from being synchronized to an external system, raise `SkipObject` in your mapping expression:
+
+```python
+# Skip a specific user
+if request.user.username == "internal-service-account":
+    raise SkipObject
+
+# Skip users without an email address
+if not request.user.email:
+    raise SkipObject
+
+# Skip users not in the provisioning group
+if not ak_is_group_member(request.user, name="scim-provisioned"):
+    raise SkipObject
+
+return {
+    "userName": request.user.username,
+    # ...
+}
+```
+
+<Note>
+  `SkipObject` is supported by the Google Workspace, Microsoft Entra ID, and SCIM providers.
+</Note>
+
+## Debugging expressions
+
+Use `ak_logger` to log values during expression evaluation. Logs appear in the authentik server logs and in **Events** if the log level is set appropriately.
+
+```python
+ak_logger.debug("Evaluating mapping for user", username=request.user.username)
+ak_logger.info("Groups found", groups=[g.name for g in request.user.groups.all()])
+
+department = request.user.attributes.get("department")
+if not department:
+    ak_logger.warning("User has no department attribute", user=request.user.username)
+    return None
+
+return {"department": department}
+```

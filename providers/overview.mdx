@@ -1,0 +1,192 @@
+---
+title: Providers & Applications overview
+description: Learn how providers and applications relate to each other, how to create them, and how property mappings let you pass user data to external services.
+---
+
+A **provider** is an authentication protocol implementation — the mechanism authentik uses to verify a user's identity for a connected application. A **application** is the configuration layer that ties a provider to a user-facing service, controls access policy, and defines how the application appears in the **My applications** page.
+
+Together, providers and applications form the foundation of every integration in authentik.
+
+## How providers and applications relate
+
+Providers and applications exist in a 1-to-1 relationship. Every application requires exactly one provider, and every provider can serve exactly one application. The provider handles the protocol (OAuth2, SAML, LDAP, etc.) while the application holds the access policy, launch URL, icon, and display metadata.
+
+```text
+┌─────────────────────────┐       ┌───────────────────────────┐
+│       Application       │◄─────►│         Provider          │
+│                         │       │                           │
+│  Name, slug, icon       │       │  OAuth2 / SAML / LDAP /  │
+│  Launch URL             │       │  Proxy / RADIUS / SCIM    │
+│  Policy bindings        │       │  Protocol configuration   │
+└─────────────────────────┘       └───────────────────────────┘
+```
+
+### Backchannel providers
+
+An application can also carry **backchannel providers** that augment the primary SSO protocol. Backchannel providers handle secondary protocols — for example, using SCIM to provision users into an application that already uses SAML for login, or using LDAP to sync the directory while OAuth2 handles SSO.
+
+Backchannel provider types: SCIM, LDAP, Google Workspace, Microsoft Entra ID, and Shared Signals Framework (SSF).
+
+<Note>
+Access restrictions configured on an application apply to all of its backchannel providers.
+</Note>
+
+## Provider types
+
+<CardGroup cols={2}>
+  <Card title="OAuth2 / OIDC" icon="key" href="/providers/oauth2-oidc">
+    Standard OAuth 2.0 and OpenID Connect. Supports authorization code, implicit, hybrid, client credentials, and device code flows.
+  </Card>
+  <Card title="SAML" icon="shield" href="/providers/saml">
+    SAML 2.0 for enterprise SSO. Supports signed assertions, encrypted attributes, SP metadata import/export, and Single Logout.
+  </Card>
+  <Card title="LDAP" icon="database" href="/providers/ldap">
+    Expose authentik users and groups as an LDAP directory. Supports LDAPS, code-based MFA, and cached or direct search modes.
+  </Card>
+  <Card title="Proxy" icon="arrow-right-left" href="/providers/proxy">
+    Protect applications that don't support SSO natively. Supports full proxy mode and forward auth (single app or domain level).
+  </Card>
+  <Card title="RADIUS & SCIM" icon="server" href="/providers/radius-scim">
+    RADIUS for network device authentication. SCIM for provisioning users and groups into downstream applications.
+  </Card>
+</CardGroup>
+
+## Create an application and provider
+
+The recommended approach is to create an application and provider together using the **Create with Provider** wizard.
+
+<Steps>
+  <Step title="Open the Admin interface">
+    Log in to authentik as an administrator and navigate to **Applications > Applications**.
+  </Step>
+  <Step title="Start the wizard">
+    Click **Create with Provider** to open the new application wizard. (Clicking **Create** instead creates only an application without a provider.)
+  </Step>
+  <Step title="Configure the application">
+    Fill in the application details:
+
+    - **Name**: the display name shown in the **My applications** page
+    - **Slug**: a URL-safe identifier; used in provider endpoints (e.g., `/application/o/<slug>/`)
+    - **Group**: optional grouping for the application card
+    - **Policy engine mode**: `ANY` (pass any bound policy) or `ALL` (pass all bound policies)
+    - **Launch URL**: the URL opened when a user clicks the application tile. Leave empty to auto-detect from the provider. Set to `blank://blank` to hide the app from the tile view while keeping it accessible.
+    - **Icon**: a URL or file from the authentik Files library
+  </Step>
+  <Step title="Choose a provider type">
+    Select the protocol the application uses — OAuth2/OIDC, SAML, LDAP, Proxy, RADIUS, or SCIM.
+  </Step>
+  <Step title="Configure the provider">
+    Enter the protocol-specific settings. Each provider type is documented in its own page (see links above).
+  </Step>
+  <Step title="Configure bindings (optional)">
+    By default, all authenticated users can access the application. To restrict access, bind a policy, group, or user on the **Policy/Group/User Bindings** tab.
+
+    - **Policy binding**: evaluates a Python expression or condition to grant/deny access
+    - **Group binding**: restricts access to members of a specific group
+    - **User binding**: restricts access to a specific user
+  </Step>
+  <Step title="Review and submit">
+    Review the configuration summary and click **Submit**.
+  </Step>
+</Steps>
+
+## Access control with bindings
+
+When no bindings are defined on an application, every authenticated user can access it. Bindings restrict which users see and can access the application.
+
+You can configure the **Policy engine mode** on the application to control how multiple bindings interact:
+
+- **ANY**: the user must pass at least one bound policy or belong to at least one bound group
+- **ALL**: the user must pass every bound policy and belong to every bound group
+
+### Bind a user or group to an existing application
+
+1. Navigate to **Applications > Applications** and click the application name.
+2. Open the **Policy/Group/User Bindings** tab.
+3. Click **Bind existing** and select **Group** or **User**.
+4. Choose the group or user from the drop-down and click **Create**.
+
+## Application entitlements
+
+<Note>
+Application entitlements are available from authentik 2024.12 and are in preview.
+</Note>
+
+Entitlements let you manage fine-grained authorization _within_ an application — what areas of the app a user or group can access — without requiring changes to the provider configuration.
+
+An entitlement is scoped to a single application. Multiple users or groups can be bound to the same entitlement. The application can read entitlement names via the `entitlements` OAuth2 scope, or via attributes stored on the entitlement object.
+
+### Read entitlements in a property mapping
+
+```python
+entitlements = [e.name for e in request.user.app_entitlements(provider.application)]
+return {
+    "entitlements": entitlements,
+}
+```
+
+### Read entitlement attributes
+
+```python
+attrs = request.user.app_entitlements_attributes(provider.application)
+return {
+    "my_attr": attrs.get("my_attr")
+}
+```
+
+### Create an entitlement
+
+1. Navigate to **Applications > Applications** and click the application name.
+2. Open the **Application entitlements** tab and click **Create entitlement**.
+3. Provide a name and optional attributes, then click **Create**.
+4. Expand the entitlement row and click **Bind existing Group/User** to assign access.
+
+## Launch URLs
+
+To give users a direct link to an application that handles the authentication redirect automatically, use:
+
+```text
+https://authentik.company/application/launch/<slug>/
+```
+
+If the user is already authenticated, they are forwarded to the application immediately. Otherwise, they go through the authentication flow first.
+
+You can also use placeholders in the **Launch URL** field to build dynamic URLs:
+
+```text
+https://app.company.com/%(username)s/dashboard
+```
+
+## Property mappings overview
+
+Property mappings are Python expressions that extract user or group data from authentik and pass it to external applications. They are configured per provider and run at authentication time.
+
+Each provider type uses a specific mapping variant:
+
+| Provider | Mapping type | What it controls |
+|---|---|---|
+| OAuth2 / OIDC | Scope mapping | Claims added to access tokens and ID tokens |
+| SAML | SAML property mapping | Attributes included in SAML assertions |
+| LDAP | LDAP property mapping | Attributes returned in LDAP search results |
+| RADIUS | RADIUS property mapping | Attributes added to RADIUS response packets |
+| SCIM | SCIM property mapping | Fields mapped to SCIM user and group objects |
+
+Mappings are configured under **Customization > Property Mappings** and selected when creating or editing a provider. Multiple mappings are applied in alphabetical order by name and deep-merged into the final payload.
+
+### Example: custom OAuth2 scope mapping
+
+```python
+# Returns department claim from user attributes
+return {
+    "department": request.user.attributes.get("department", ""),
+}
+```
+
+### Skip an object during synchronization
+
+Raise `SkipObject` in a mapping expression to exclude a user or group from sync (SCIM, Entra, Google Workspace):
+
+```python
+if request.user.username == "service-bot":
+    raise SkipObject
+```

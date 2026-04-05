@@ -1,0 +1,193 @@
+---
+title: Kubernetes installation
+description: Install authentik on Kubernetes using the official Helm chart.
+---
+
+This method uses the official authentik Helm chart and is recommended for production deployments and larger environments. For smaller or test setups, see the [Docker Compose installation](/install/docker-compose).
+
+## Requirements
+
+- A running Kubernetes cluster
+- Helm 3
+
+## Installation
+
+<Steps>
+
+<Step title="Generate secrets">
+
+Generate a secret key and a PostgreSQL password. Use one of the following commands:
+
+```bash
+pwgen -s 50 1
+# or
+openssl rand 60 | base64 -w 0
+```
+
+Run each command twice — once for the secret key, once for the PostgreSQL password — and save the output. You will use these values in the next step.
+
+</Step>
+
+<Step title="Create a values.yaml file">
+
+Create a `values.yaml` file with the minimum required configuration. Replace the placeholder strings with the secrets you generated above:
+
+```yaml
+authentik:
+    secret_key: "PleaseGenerateASecureKey"
+    # Optional: send anonymous usage data and stack traces to sentry.io
+    error_reporting:
+        enabled: true
+    postgresql:
+        password: "ThisIsNotASecurePassword"
+
+postgresql:
+    enabled: true
+    auth:
+        password: "ThisIsNotASecurePassword"
+```
+
+<Warning>
+The `authentik.postgresql.password` and `postgresql.auth.password` values must match. Both fields refer to the same PostgreSQL user password and are set in separate chart sections because one configures the authentik application and the other configures the bundled PostgreSQL sub-chart.
+</Warning>
+
+</Step>
+
+<Step title="Configure ingress or Gateway API">
+
+Add an ingress or Gateway API route section to your `values.yaml` so authentik is reachable from outside the cluster.
+
+<CodeGroup>
+
+```yaml Ingress (nginx / traefik / kong)
+server:
+    ingress:
+        enabled: true
+        ingressClassName: nginx   # or traefik, kong, etc.
+        hosts:
+            - authentik.example.com
+```
+
+```yaml Gateway API (HTTPRoute)
+server:
+    route:
+        main:
+            enabled: true
+            hostnames:
+                - authentik.example.com
+            parentRefs:
+                - name: shared-gateway
+                  namespace: default
+```
+
+</CodeGroup>
+
+<Note>
+The Helm chart creates an `HTTPRoute` resource for Gateway API, but does **not** create `Gateway` or `GatewayClass` resources. You must create the `Gateway` separately, then set `server.route.main.parentRefs` to match that `Gateway`'s name and namespace.
+</Note>
+
+See all configurable Helm values on [ArtifactHub](https://artifacthub.io/packages/helm/goauthentik/authentik).
+
+</Step>
+
+<Step title="Configure email (optional but recommended)">
+
+Authentik uses a global email configuration to send administrator alerts, configuration warnings, and user verification or recovery emails. Add email settings to the `authentik` section of your `values.yaml`:
+
+```yaml
+authentik:
+    secret_key: "PleaseGenerateASecureKey"
+    postgresql:
+        password: "ThisIsNotASecurePassword"
+    email:
+        host: smtp.example.com
+        port: 587
+        username: authentik@example.com
+        password: your-smtp-password
+        use_tls: true
+        from: authentik@example.com
+```
+
+</Step>
+
+<Step title="Install the Helm chart">
+
+Add the authentik chart repository and install:
+
+```bash
+helm repo add authentik https://charts.goauthentik.io
+helm repo update
+helm upgrade --install authentik authentik/authentik -f values.yaml
+```
+
+Database migrations are applied automatically during startup. Wait for the `server` and `worker` pods to reach the `Running` state before proceeding:
+
+```bash
+kubectl get pods -w
+```
+
+</Step>
+
+<Step title="Access the initial setup">
+
+Once the pods are running, open your browser and navigate to:
+
+```
+https://authentik.example.com/if/flow/initial-setup/
+```
+
+<Note>
+The URL must end with a trailing slash `/`. Without it, you will receive a `Not Found` error. Verify that the `server`, `worker`, and `postgresql` pods are all running and healthy.
+</Note>
+
+You will be prompted to set a password for the `akadmin` user, the built-in administrator account.
+
+</Step>
+
+</Steps>
+
+## PostgreSQL for production
+
+The PostgreSQL instance bundled in the Helm chart is intended for demonstration and development use. For production deployments, use a separately managed PostgreSQL installation.
+
+Common Kubernetes-native options:
+
+- [CloudNativePG](https://github.com/cloudnative-pg/cloudnative-pg)
+- [Zalando Postgres Operator](https://github.com/zalando/postgres-operator)
+
+After provisioning PostgreSQL externally, disable the bundled chart and configure the connection in your `values.yaml`:
+
+```yaml
+postgresql:
+    enabled: false   # disable the bundled sub-chart
+
+authentik:
+    postgresql:
+        host: my-postgres.example.internal
+        name: authentik
+        user: authentik
+        password: "YourExternalPassword"
+```
+
+The full list of PostgreSQL configuration options — including TLS, read replicas, and connection pooler settings — is available in the [configuration reference](https://docs.goauthentik.io/docs/install-config/configuration/configuration#postgresql-settings).
+
+## Verify your configuration
+
+After the pods are running, dump the resolved configuration to check that your values were applied:
+
+```bash
+kubectl exec -it deployment/authentik-worker -c worker -- ak dump_config
+```
+
+## Applying configuration changes
+
+When you update `values.yaml`, apply the changes with:
+
+```bash
+helm repo update
+helm upgrade --install authentik authentik/authentik -f values.yaml
+```
+
+## Next steps
+
+Now that authentik is running, follow the [First steps](/install/first-steps) guide to set up your first application and add users.

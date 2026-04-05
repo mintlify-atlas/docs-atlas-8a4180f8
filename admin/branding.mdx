@@ -1,0 +1,213 @@
+---
+title: "Branding and white-labeling"
+description: "Customize authentik's appearance per domain — including the logo, favicon, title, flow background, custom CSS, and default flows — using brands."
+---
+
+A **brand** in authentik is a set of visual and behavioral settings tied to a domain. You can run a single authentik instance and present a different identity — different logos, titles, and flows — for each domain that points to it.
+
+Brands apply in this order:
+1. If the incoming request matches a brand's configured domain exactly, that brand is used.
+2. If the domain matches a wildcard brand, that brand is used.
+3. If no brand matches, the brand configured as **default** is used.
+
+Navigate to **System > Brands** in the Admin interface to view, create, and edit brands.
+
+## Creating or editing a brand
+
+<Steps>
+  <Step title="Open brand settings">
+    Navigate to **System > Brands** in the Admin interface. Click **Create** to add a new brand, or click the **Edit** icon next to an existing brand.
+  </Step>
+  <Step title="Configure branding">
+    Fill in the **Branding settings** section with your visual identity. See [Branding settings](#branding-settings) below for field details.
+  </Step>
+  <Step title="Configure default flows (optional)">
+    In the **Default flows** section, select the flows this brand should use for authentication, logout, recovery, and other operations. See [Default flows](#default-flows) below.
+  </Step>
+  <Step title="Save">
+    Click **Create** or **Update**. The brand takes effect immediately for all new requests on the matching domain.
+  </Step>
+</Steps>
+
+## Branding settings
+
+These settings control the visual identity of the brand.
+
+| Field | Description |
+|---|---|
+| **Branding title** | Displayed in the browser tab (document title) and throughout the authentik UI. |
+| **Logo** | Displayed in the upper-left corner of the UI. |
+| **Favicon** | Shown in the browser tab. |
+| **Default flow background** | Background image for all flow pages (login, enrollment, etc.). Can be overridden per-flow. |
+| **Custom CSS** | Additional CSS injected into the page. See [Custom CSS](#custom-css). |
+
+Logo, favicon, and flow background each accept a URL or an uploaded file. You can upload files directly via the file upload button in the field, reference a URL, or use an attribute path.
+
+### Image optimization tips
+
+<AccordionGroup>
+  <Accordion title="Logo">
+    - Use SVG format for crisp rendering at any size.
+    - Remove fixed `width` and `height` attributes so the logo scales responsively.
+    - Ensure the `viewBox` attribute tightly wraps the content with no excess whitespace.
+    - For wordmark logos, aim for an aspect ratio of approximately 7:1 (width to height).
+    - Use [SVGOMG](https://svgomg.net/) to strip excess metadata that can affect rasterization.
+  </Accordion>
+  <Accordion title="Icon / favicon">
+    - Use a 1:1 aspect ratio.
+    - The icon should fill the entire `viewBox` and be centered.
+    - Add `preserveAspectRatio` if your icon needs to retain its shape when resized.
+  </Accordion>
+</AccordionGroup>
+
+## External user settings
+
+When an external user logs in without being redirected from a specific application, you can redirect them to a default application instead of the authentik user library.
+
+To configure this, edit the brand and select an application under **External user settings > Default application**.
+
+## Default flows
+
+Brands can pin specific flows for each operation. If a field is left empty, authentik selects the first matching flow sorted by slug that passes policy checks.
+
+| Field | Default behavior when empty |
+|---|---|
+| **Authentication flow** | First applicable flow sorted by slug. |
+| **Invalidation flow** | First applicable flow sorted by slug. |
+| **Recovery flow** | Recovery option is not shown to users. |
+| **Unenrollment flow** | Unenrollment option is not shown to users. |
+| **User settings flow** | Users cannot edit their profile. |
+| **Device code flow** | OAuth Device Code profile is disabled for this brand. |
+
+<Tip>
+  Leave a field empty if you want to select a flow dynamically using policies rather than pinning a specific flow.
+</Tip>
+
+## Other global settings
+
+These settings are in the **Other global settings** section when editing a brand.
+
+| Setting | Description |
+|---|---|
+| **Web Certificate** | The TLS certificate served when authentik handles HTTPS directly on port 9443. |
+| **Client Certificates** | Certificate authorities trusted to issue client certificates for the Mutual TLS Stage (authentik 2025.4+). |
+| **Attributes** | Per-brand default values for locale, theme, and custom attributes. These can be retrieved in expressions using `group_attributes()`. |
+
+### Setting the default color theme
+
+To enforce a specific color scheme for all users on a brand, add the following to the brand's **Attributes** field:
+
+```yaml
+settings:
+    theme:
+        base: dark
+```
+
+To set the theme for a specific user instead, edit the user in **Directory > Users** and add the same YAML to their **Attributes** field (using `light` or `dark`).
+
+<Warning>
+  Forcing a color scheme may conflict with users' accessibility settings such as high-contrast mode. Overriding system accessibility preferences may have legal implications in some jurisdictions.
+</Warning>
+
+## Custom CSS
+
+You can inject custom CSS into authentik pages to customize the appearance beyond what the brand settings provide. Navigate to **System > Brands**, edit a brand, and paste your CSS into the **Custom CSS** field.
+
+<Warning>
+  Custom CSS is an advanced feature. Test changes in a non-production environment before applying them. CSS that directly targets internal elements may break after authentik upgrades.
+</Warning>
+
+### How authentik's UI works
+
+authentik's interface is built using [Lit](https://lit.dev/) web components. Each component encapsulates its own styles, which means standard CSS selectors may not reach elements inside a component's shadow DOM.
+
+authentik exposes two mechanisms for safe, upgrade-stable customization:
+
+- **CSS variables** — Modify design tokens (colors, spacing, typography) that cascade through the entire UI. authentik uses [PatternFly 4](https://pf4.patternfly.org/developer-resources/global-css-variables/) and [PatternFly 5](https://v5-archive.patternfly.org/developer-resources/global-css-variables/) variables prefixed with `--pf-`, as well as authentik-specific variables prefixed with `--ak-`.
+- **CSS parts (`::part`)** — Target specific elements exposed by a component's `part` attribute for external styling without breaking encapsulation.
+
+### CSS examples
+
+**Hide the locale selector on flow pages:**
+
+```css
+ak-flow-executor::part(locale-select) {
+    display: none;
+}
+```
+
+**Use responsive units rather than static pixel values:**
+
+```css
+/* Avoid this */
+ak-library::part(card-header-icon) {
+    font-size: 24px;
+    margin-bottom: 16px;
+}
+
+/* Prefer this */
+ak-library::part(card-header-icon) {
+    font-size: 2rem;
+    margin-block-end: var(--pf-global--spacer--md);
+}
+```
+
+**Theme-based dark mode using CSS variables:**
+
+```css
+:root {
+    --ak-global--Color--100: black;
+    --ak-global--BackgroundColor--100: white;
+}
+
+html[data-theme="dark"] {
+    --ak-global--Color--100: white;
+    --ak-global--BackgroundColor--100: black;
+}
+
+body {
+    background-color: var(--ak-global--BackgroundColor--100);
+    color: var(--ak-global--Color--100);
+}
+```
+
+**Adjust font for a specific locale:**
+
+```css
+html[lang="ja"],
+html[lang^="ja-"] {
+    --ak-font-family-sans-serif:
+        "M PLUS 2", "Noto Sans JP", "Hiragino Kaku Gothic Pro",
+        メイリオ, Meiryo, var(--ak-generic-sans-serif);
+}
+```
+
+### Accessibility considerations
+
+authentik's base theme respects user accessibility preferences including high-contrast mode, reduced motion, and reduced transparency. When writing custom CSS:
+
+- Modify CSS variables instead of targeting elements directly when possible.
+- Use `@media (prefers-contrast)`, `@media (prefers-reduced-motion)`, and `@media (prefers-reduced-transparency)` to accommodate user preferences.
+- Test across different viewport sizes (mobile, tablet, and desktop).
+- Avoid hardcoding high-contrast colors that may conflict with system accessibility settings.
+
+### Troubleshooting custom CSS
+
+| Symptom | Fix |
+|---|---|
+| CSS is overridden by authentik's base styles | Increase selector specificity, or use `::part` to target shadow DOM elements. |
+| Custom CSS has no effect at all | Clear the browser cache, check for syntax errors in the CSS, and verify there are no JavaScript errors in the browser console. |
+| Styles are missing after upgrading authentik | Direct element selectors targeting internal structures can break on upgrade. Refactor to use CSS variables and `::part` selectors. |
+| Brand doesn't seem to apply | Verify you're accessing authentik on the exact domain configured in the brand's **Domain** field. |
+
+## Multiple brands example
+
+Here is a common setup for an organization that runs authentik for both internal employees and external partners on separate domains:
+
+| Domain | Brand settings |
+|---|---|
+| `auth.internal.company.com` | Logo: company internal logo; Title: "Company Internal SSO"; Default app: internal dashboard |
+| `auth.partners.company.com` | Logo: partner portal logo; Title: "Partner Portal Login"; Recovery flow: partner recovery flow |
+| *(default)* | Fallback brand for any unmatched domain |
+
+Objects such as applications, providers, and users are global across all brands. The brand only controls the visual presentation and which flows are used for each domain.

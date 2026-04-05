@@ -1,0 +1,382 @@
+---
+title: Contributing to authentik
+description: Code style, pull request process, writing tests, adding translations, and reporting security vulnerabilities.
+---
+
+authentik welcomes contributions of code, documentation, bug reports, and translations. This page covers the guidelines and processes you need to follow to get your changes accepted.
+
+Before diving in, set up your local development environment by following the [development environment setup](/developer/setup) guide.
+
+## Code of conduct
+
+All contributors are expected to act professionally and respectfully in every interaction. If you see something that could be done better, say so — constructive feedback is always welcome.
+
+## How to contribute
+
+### Report a bug
+
+When authentik encounters an unhandled exception it logs a `system_exception` event. That event has a button that opens a pre-filled GitHub issue with the full stack trace attached. Use it — it gives maintainers everything they need to reproduce the problem.
+
+For issues that don't produce an automatic event, open an issue using the [bug report template](https://github.com/goauthentik/authentik/issues/new?assignees=&labels=bug&template=bug_report.md&title=).
+
+### Suggest an enhancement
+
+Use the [feature request template](https://github.com/goauthentik/authentik/issues/new?assignees=&labels=enhancement&template=feature_request.md&title=) and describe the steps you'd take if the feature already existed.
+
+### Ask a question
+
+Either [open a question issue](https://github.com/goauthentik/authentik/issues/new?assignees=&labels=question&template=question.md&title=) or join the [Discord server](https://goauthentik.io/discord).
+
+### Improve the docs
+
+Documentation pull requests are always welcome — no improvement is too small. Review the [documentation style guide](https://goauthentik.io/docs/developer-docs/docs/style-guide) and use the existing page templates where available.
+
+## Pull request process
+
+### 1. Always work on a feature branch
+
+**Never open a pull request from your `main` branch.** Create a dedicated branch for your changes:
+
+```bash
+git checkout -b feature/my-awesome-feature
+```
+
+If you accidentally started work on `main`, recover by branching from the current state and then resetting `main`:
+
+```bash
+# Save your work to a feature branch
+git checkout -b feature/my-awesome-feature
+
+# Reset main to match origin
+git checkout main
+git reset --hard origin/main
+```
+
+### 2. Make your changes
+
+Keep changes focused. A pull request should do one thing well. If you're fixing a bug and improving an unrelated area, open two separate PRs.
+
+### 3. Run quality checks
+
+Before pushing, run the full check suite:
+
+<Steps>
+
+<Step title="Auto-fix linting issues">
+
+```bash
+make lint-fix
+```
+
+This runs `black` over Python sources and `ruff --fix` for import sorting and common style issues. It also runs `cargo +nightly fmt` over Rust sources.
+
+</Step>
+
+<Step title="Run the linter">
+
+```bash
+make lint
+```
+
+This runs `golangci-lint`, `mypy --strict`, `bandit`, `cargo deny`, and `cargo machete`.
+
+</Step>
+
+<Step title="Regenerate the API schema and clients">
+
+```bash
+make gen
+```
+
+Run this whenever you add or change any API endpoint. It rebuilds `schema.yml` and regenerates the TypeScript, Go, and Rust API clients.
+
+</Step>
+
+<Step title="Fix frontend formatting and check types">
+
+```bash
+make web
+```
+
+This runs Prettier, ESLint, and the TypeScript compiler check over the `web/` package.
+
+</Step>
+
+<Step title="Run tests">
+
+```bash
+make test
+```
+
+</Step>
+
+</Steps>
+
+You can run all of the above in a single command:
+
+```bash
+make all
+```
+
+### 4. Submit the pull request
+
+Push your branch and open a pull request on GitHub:
+
+```bash
+git push -u origin feature/my-awesome-feature
+```
+
+In the PR description:
+
+- Summarise **what** changed and **why**.
+- Reference any related issues with `Fixes #<issue>` or `Relates to #<issue>`.
+- Update documentation where your change affects user-facing behaviour.
+- Confirm that you've added or updated tests.
+
+After you open the PR, all CI status checks must pass. If a check fails for a reason unrelated to your change, leave a comment explaining why and a maintainer will re-run it.
+
+## Style guides
+
+### PR and commit titles
+
+Use the format `<package>: <verb> <description>`, where `<package>` is one of the authentik Django application names.
+
+```
+providers/oauth2: fix token introspection for public clients
+stages/email: add configurable reply-to address
+website/docs: update SAML provider configuration steps
+```
+
+Commit message style within a PR is flexible because all PRs are squash-merged. The PR title itself must follow the format above.
+
+### Python
+
+authentik targets **Python 3.14**. All Python code is formatted with [black](https://black.readthedocs.io/en/stable/) (line length 100) and linted with [Ruff](https://docs.astral.sh/ruff/) (also line length 100, target `py314`).
+
+Key conventions:
+
+- Use native type annotations everywhere (`str`, `int | None`, etc. — not `Optional` from `typing`).
+- Add docstrings to public classes and non-trivial functions.
+- Ensure new database migrations work from the last stable release — this is enforced by CI with `ak makemigrations --check`.
+- Run `make lint-fix` before committing to auto-apply `black` and `ruff --fix`.
+
+<CodeGroup>
+
+```python good.py
+from django.utils.translation import gettext as _
+
+
+class TokenValidator:
+    """Validates access tokens against the configured provider."""
+
+    def validate(self, token: str) -> bool:
+        """Return True if the token is valid, False otherwise."""
+        ...
+```
+
+```python avoid.py
+from typing import Optional
+
+class tokenvalidator:
+    def validate(self, token: Optional[str]) -> bool:
+        ...
+```
+
+</CodeGroup>
+
+### TypeScript / frontend
+
+The frontend (`web/`) is written in TypeScript using [Lit](https://lit.dev/) web components and the [PatternFly](https://www.patternfly.org/) CSS library.
+
+- Prettier handles formatting (`make web-lint-fix`).
+- ESLint and `lit-analyse` catch component-level issues (`make web-lint`).
+- The TypeScript compiler (`tsc --noEmit`) must report no errors (`make web-check-compile`).
+
+### Documentation
+
+- Product name: **authentik** (lowercase `a`, ends with `k`). Company name: **Authentik Security**.
+- Headings use sentence case: "Configure the OAuth2 provider", not "Configure The OAuth2 Provider".
+- Bold for UI elements: **Admin Interface → Providers → Create**.
+- Italic for variable values: set the redirect URI to _https://example.com/callback_.
+- Use MDX components (tabs, callouts, steps) where they add clarity.
+
+## Writing tests
+
+### Python
+
+Tests live alongside the application code, typically in a `tests/` subdirectory within each Django app. authentik uses Django's built-in test runner with [pytest-django](https://pytest-django.readthedocs.io/) and [coverage.py](https://coverage.readthedocs.io/).
+
+Run a specific test module:
+
+```bash
+uv run coverage run manage.py test --keepdb authentik.providers.oauth2.tests.test_token
+```
+
+Run all tests and print a coverage report:
+
+```bash
+make test
+```
+
+An HTML report is written to `htmlcov/` after each run.
+
+Key testing conventions:
+
+- Use `TestCase` from `django.test` for most tests.
+- Use `RequestFactory` to construct requests without running the full HTTP stack where appropriate.
+- Use `freezegun` to freeze time in tests that depend on timestamps.
+- Mock external services with `requests-mock` rather than making real network calls.
+- Ensure migrations are tested by running against `--keepdb` in development, and CI runs `ak makemigrations --check` to catch missing migrations.
+
+### Go
+
+Go tests live next to the code they test, following standard Go conventions. Run them with:
+
+```bash
+make go-test
+```
+
+This passes `-race` to catch data races and `-cover` to measure coverage.
+
+### Frontend
+
+Frontend unit tests use the Web Test Runner. Run them with:
+
+```bash
+make web-test
+```
+
+### End-to-end
+
+E2E tests use Selenium and live under `tests/e2e/`. See [running E2E tests](/developer/setup#end-to-end-e2e) in the setup guide.
+
+## Translations
+
+Translations are handled in two places: the frontend uses [@lit/localize](https://lit.dev/docs/localization/overview/) and the backend uses Django's built-in translation framework.
+
+### Translate online
+
+The easiest way to contribute translations is through [Transifex](https://explore.transifex.com/authentik/authentik/) — no local setup required.
+
+### Translate locally
+
+<Tabs>
+<Tab title="Frontend">
+
+1. Add your locale code to the `targetLocales` array in `web/lit-localize.json`:
+
+    ```json web/lit-localize.json
+    {
+      "targetLocales": [
+        "en",
+        "de",
+        "a-new-locale"
+      ]
+    }
+    ```
+
+2. Extract translatable strings to generate a base `.xlf` file:
+
+    ```bash
+    make web-i18n-extract
+    ```
+
+3. Edit the `.xlf` file with any text editor or a dedicated tool such as [POEdit](https://poedit.net/).
+
+4. Preview your translation in the running UI:
+
+    ```bash
+    make web-watch
+    ```
+
+</Tab>
+<Tab title="Backend">
+
+1. Mark strings for translation using Django's `gettext` utilities:
+
+    ```python
+    from django.utils.translation import gettext as _
+
+    message = _("New text to be translated.")
+    ```
+
+2. Extract the updated strings:
+
+    ```bash
+    make core-i18n-extract
+    ```
+
+    This runs `ak makemessages` over the Python sources, skipping `web/`, `internal/`, and generated packages.
+
+</Tab>
+</Tabs>
+
+To extract both frontend and backend strings in one step:
+
+```bash
+make i18n-extract
+```
+
+## Reporting security vulnerabilities
+
+authentik takes security seriously and follows responsible disclosure. **Do not report vulnerabilities in public GitHub issues.**
+
+Report security issues through one of these private channels:
+
+- **Email**: [security@goauthentik.io](mailto:security@goauthentik.io)
+- **GitHub advisory**: [Submit a private security advisory](https://github.com/goauthentik/authentik/security/advisories/new)
+
+### What to include in your report
+
+| Field | Details |
+|-------|---------|
+| Affected version(s) | The authentik version(s) where you observed the issue |
+| Steps to reproduce | A clear description or proof of concept |
+| Impact assessment | How the issue could be exploited and its potential effect |
+| Additional context | Relevant logs, configuration details, or suggested mitigations |
+
+### Disclosure process
+
+1. You submit a report via email or GitHub advisory.
+2. The authentik security team reproduces the issue and requests more information if needed.
+3. A CVSS severity score is assigned using the [NVD calculator](https://nvd.nist.gov/vuln-metrics/cvss/v3-calculator).
+4. A fix is developed and, where possible, reviewed by the reporter.
+5. The fix is backported to all supported versions.
+6. An announcement is sent at least 24 hours before the patched release.
+7. The fixed versions are published.
+
+### Supported versions
+
+| Version | Supported |
+|---------|-----------|
+| 2026.2.x | Yes |
+| 2025.12.x | Yes |
+
+Older versions do not receive security backports.
+
+### Severity levels
+
+| CVSS score | Severity |
+|-----------|---------|
+| 0.0 | None |
+| 0.1 – 3.9 | Low |
+| 4.0 – 6.9 | Medium |
+| 7.0 – 8.9 | High |
+| 9.0 – 10.0 | Critical |
+
+### Intended behaviour that is not a vulnerability
+
+The following are part of authentik's intentional design and should not be reported as security issues:
+
+- **Expression fields** (property mappings, policies, prompts) execute arbitrary Python code. Any user with permission to create or modify expression objects can run code inside authentik. A report is valid only if a user *without* the required permissions can write or trigger execution of such code.
+- **Blueprints** can access all files on the filesystem and can arbitrarily modify application objects. This is by design for deployment use cases. Importing untrusted blueprints without reviewing them first is a user error, not a vulnerability.
+- **Prompt HTML** is rendered unescaped, including script tags, to support interactive UI customisation.
+- **Open redirects** that do not expose session tokens or other sensitive data are not considered vulnerabilities.
+
+### Stay informed
+
+Subscribe to security announcements via the [authentik-security-announcements mailing list](https://groups.google.com/g/authentik-security-announcements) or the [Discord server](https://goauthentik.io/discord).
+
+### Researcher recognition
+
+There is currently no monetary bug bounty programme. Valid reports receive credit in the published Security Advisory, including the reporter's name or preferred alias if they choose.
